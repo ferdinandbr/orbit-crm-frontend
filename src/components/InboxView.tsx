@@ -8,6 +8,7 @@ import {
   CheckSquare,
   Clock,
   FileText,
+  Loader2,
   Lock,
   MapPin,
   MessageSquare,
@@ -43,6 +44,50 @@ import type {
   TeamMember,
 } from "@/lib/types";
 import { cn, formatCurrencyBRL, getInitials, isMetaWindowOpen, remainingWindowLabel } from "@/lib/utils";
+
+/**
+ * Avatar do contato: usa a foto (avatarUrl, vinda da Evolution) quando houver,
+ * com fallback para as iniciais sobre a cor. Se a imagem falhar ao carregar,
+ * volta para as iniciais automaticamente.
+ */
+function ContactAvatar({
+  name,
+  avatarBg,
+  avatarUrl,
+  sizeClass = "h-11 w-11",
+  textClass = "text-sm",
+}: {
+  name: string;
+  avatarBg: string;
+  avatarUrl?: string | null;
+  sizeClass?: string;
+  textClass?: string;
+}) {
+  const [imgError, setImgError] = useState(false);
+  const showImg = !!avatarUrl && !imgError;
+  return (
+    <div
+      className={cn(
+        "flex items-center justify-center overflow-hidden rounded-full font-bold text-white shadow-sm",
+        sizeClass,
+        textClass,
+      )}
+      style={{ backgroundColor: avatarBg }}
+    >
+      {showImg ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={avatarUrl as string}
+          alt={name}
+          className="h-full w-full object-cover"
+          onError={() => setImgError(true)}
+        />
+      ) : (
+        getInitials(name)
+      )}
+    </div>
+  );
+}
 
 interface InboxViewProps {
   vocabularyLead: string;
@@ -515,12 +560,11 @@ export function InboxView({
                   )}
                 >
                   <div className="relative shrink-0">
-                    <div
-                      className="flex h-11 w-11 items-center justify-center rounded-full text-sm font-bold text-white shadow-sm"
-                      style={{ backgroundColor: conv.avatarBg }}
-                    >
-                      {getInitials(conv.contactName)}
-                    </div>
+                    <ContactAvatar
+                      name={conv.contactName}
+                      avatarBg={conv.avatarBg}
+                      avatarUrl={conv.avatarUrl}
+                    />
                     {conv.unreadCount > 0 && (
                       <span className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-emerald-600 px-1 text-[10px] font-bold text-white ring-2 ring-white">
                         {conv.unreadCount}
@@ -598,12 +642,12 @@ export function InboxView({
         <section className="flex min-h-0 flex-col bg-[#EFEAE2]">
           <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 shadow-sm">
             <div className="flex items-center gap-3">
-              <div
-                className="flex h-10 w-10 items-center justify-center rounded-full text-sm font-bold text-white"
-                style={{ backgroundColor: activeConv.avatarBg }}
-              >
-                {getInitials(activeConv.contactName)}
-              </div>
+              <ContactAvatar
+                name={activeConv.contactName}
+                avatarBg={activeConv.avatarBg}
+                avatarUrl={activeConv.avatarUrl}
+                sizeClass="h-10 w-10"
+              />
               <div>
                 <div className="flex items-center gap-2">
                   <h3 className="text-sm font-bold text-slate-900">{activeConv.contactName}</h3>
@@ -882,7 +926,9 @@ export function InboxView({
                           </div>
                         )}
                         {msg.metadata?.transcriptionStatus === "processing" ? (
-                          <p className="mt-1 text-xs italic text-slate-500">transcrevendo áudio…</p>
+                          <p className="mt-1 flex items-center gap-1.5 text-xs italic text-slate-500">
+                            <Loader2 className="h-3 w-3 animate-spin" /> transcrevendo áudio…
+                          </p>
                         ) : msg.metadata?.transcriptionStatus === "error" ? (
                           <p className="mt-1 text-xs italic text-slate-400">transcrição indisponível</p>
                         ) : (
@@ -1161,9 +1207,20 @@ export function InboxView({
       {activeConv && (
         <aside className="thin-scrollbar hidden min-h-0 flex-col overflow-y-auto border-l border-slate-200 bg-white p-4 lg:flex">
           <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-            <div>
-              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400">Dossiê CRM 360</h4>
-              <p className="text-sm font-bold text-slate-900">{activeConv.contactCompany || activeConv.contactName}</p>
+            <div className="flex min-w-0 items-center gap-2.5">
+              <ContactAvatar
+                name={activeConv.contactName}
+                avatarBg={activeConv.avatarBg}
+                avatarUrl={activeConv.avatarUrl}
+                sizeClass="h-9 w-9"
+                textClass="text-xs"
+              />
+              <div className="min-w-0">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400">Dossiê CRM 360</h4>
+                <p className="truncate text-sm font-bold text-slate-900">
+                  {activeConv.contactCompany || activeConv.contactName}
+                </p>
+              </div>
             </div>
             {canViewLeads && (
               <button

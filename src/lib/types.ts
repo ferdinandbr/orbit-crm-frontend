@@ -130,6 +130,7 @@ export interface Conversation {
   contactEmail: string;
   contactCompany: string;
   avatarBg: string;
+  avatarUrl?: string | null;
   channelSessionId: string;
   provider: ChannelProvider;
   status: ConversationStatus;
