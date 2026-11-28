@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useContext } from "react";
-import type { TeamMember, TenantStateResponse } from "@/lib/types";
+import type { NotificationItem, TeamMember, TenantStateResponse } from "@/lib/types";
 import type { NavKey } from "@/lib/nav";
 
 export interface WorkspaceContextValue {
@@ -10,6 +10,12 @@ export interface WorkspaceContextValue {
   can: (perm: string) => boolean;
   isDeveloper: boolean;
   unreadTotal: number;
+  /** Notificações persistidas do usuário (REALTIME-NOTIFICATIONS), não lidas primeiro. */
+  notifications: NotificationItem[];
+  /** Contador de notificações não lidas (badge do header + `(N)` no título da aba). */
+  unreadNotifications: number;
+  /** Marca todas as notificações do usuário como lidas (otimista + backend). */
+  markAllNotificationsRead: () => void;
   loadState: () => Promise<void>;
   notify: (msg: string) => void;
   selectedConversationId: string | null;

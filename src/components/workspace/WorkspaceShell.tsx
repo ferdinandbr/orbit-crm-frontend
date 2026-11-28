@@ -25,7 +25,14 @@ import {
   UnauthorizedError,
   type AuthSession,
 } from "@/lib/api-client";
-import type { PresenceStatus, TenantStateResponse } from "@/lib/types";
+import type {
+  NotificationItem,
+  PresenceStatus,
+  TeamMember,
+  TenantStateResponse,
+} from "@/lib/types";
+import { connectPresenceSocket } from "@/lib/presence-socket";
+import { playNotificationSound, registerAudioUnlock } from "@/lib/notification-sound";
 import { NAV_ITEMS, navForPath, navPath, type NavKey } from "@/lib/nav";
 import { cn, getInitials } from "@/lib/utils";
 import { WorkspaceContext, type WorkspaceContextValue } from "./WorkspaceContext";
@@ -50,6 +57,17 @@ const ACTIVE_CLASS: Partial<Record<NavKey, string>> = {
 };
 const DEFAULT_ACTIVE = "bg-[#DCFCE7] text-[#15803D] shadow-sm";
 
+/**
+ * Sobrepõe a presença em tempo real (conjunto de userIds online vindos do socket)
+ * sobre o membro. Inativo = offline; sem conexão = offline; online mantém o status
+ * manual "ausente" (busy) quando já definido, senão "online".
+ */
+function overlayPresence(m: TeamMember, live: Set<string>): PresenceStatus {
+  if (!m.isActive) return "offline";
+  if (!live.has(m.id)) return "offline";
+  return m.presence === "busy" ? "busy" : "online";
+}
+
 export function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -57,15 +75,32 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const [authenticated, setAuthenticated] = useState(false);
   const [authUserId, setAuthUserId] = useState<string | null>(null);
   const [state, setState] = useState<TenantStateResponse | null>(null);
+  // Presença em tempo real recebida do serviço socket.io. null = socket ainda não
+  // hidratou (usa a presença vinda do backend/polling); Set = userIds online agora.
+  const [livePresence, setLivePresence] = useState<Set<string> | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  // REALTIME-NOTIFICATIONS: notificações persistidas do usuário (socket + GET).
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
 
   const notify = useCallback((msg: string) => {
     setToastMsg(msg);
     setTimeout(() => setToastMsg((curr) => (curr === msg ? null : curr)), 3500);
+  }, []);
+
+  // Carrega as notificações persistidas (fonte de verdade; cobre o usuário que
+  // estava offline no evento — Q4). Tolerante a falha: não quebra o shell.
+  const loadNotifications = useCallback(async () => {
+    if (!getStoredToken()) return;
+    try {
+      const data = await apiClient.getNotifications();
+      setNotifications(data.items);
+    } catch {
+      // Silencioso: a tabela pode ainda não existir (pré-migração) ou erro de rede.
+    }
   }, []);
 
   const loadState = useCallback(async () => {
@@ -125,15 +160,46 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
     setSelectedConversationId(null);
   };
 
-  const currentUser = useMemo(() => {
+  // Estado exibido = estado do backend com a presença hidratada em tempo real pelo
+  // socket. Enquanto o socket não hidrata (livePresence === null), usa o do backend.
+  const displayState = useMemo<TenantStateResponse | null>(() => {
     if (!state) return null;
-    return state.currentUser ?? state.members.find((m) => m.id === authUserId) ?? state.members[0] ?? null;
-  }, [state, authUserId]);
+    if (livePresence === null) return state;
+    const apply = (m: TeamMember): TeamMember => ({ ...m, presence: overlayPresence(m, livePresence) });
+    return {
+      ...state,
+      members: state.members.map(apply),
+      currentUser: state.currentUser ? apply(state.currentUser) : state.currentUser,
+    };
+  }, [state, livePresence]);
+
+  const currentUser = useMemo(() => {
+    if (!displayState) return null;
+    return (
+      displayState.currentUser ??
+      displayState.members.find((m) => m.id === authUserId) ??
+      displayState.members[0] ??
+      null
+    );
+  }, [displayState, authUserId]);
 
   const unreadTotal = useMemo(
     () => state?.conversations.reduce((acc, c) => acc + c.unreadCount, 0) ?? 0,
     [state],
   );
+
+  const unreadNotifications = useMemo(
+    () => notifications.reduce((acc, n) => acc + (n.read ? 0 : 1), 0),
+    [notifications],
+  );
+
+  // Marca todas as notificações como lidas (otimista + backend).
+  const markAllNotificationsRead = useCallback(() => {
+    setNotifications((prev) =>
+      prev.some((n) => !n.read) ? prev.map((n) => ({ ...n, read: true })) : prev,
+    );
+    apiClient.markNotificationsRead().catch(() => {});
+  }, []);
 
   const can = useCallback(
     (perm: string) => state?.currentUserPermissions.includes(perm) ?? false,
@@ -188,6 +254,90 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authenticated, state === null, loadState]);
 
+  // Presença em tempo real: abre a conexão autenticada ao serviço de socket e
+  // hidrata a presença por evento. Reabre ao (re)autenticar; fecha no logout.
+  // Se NEXT_PUBLIC_SOCKET_URL não estiver definida, segue só com o polling.
+  useEffect(() => {
+    if (!authenticated) {
+      setLivePresence(null);
+      return;
+    }
+    const token = getStoredToken();
+    if (!token) return;
+
+    const socket = connectPresenceSocket(token, {
+      onSnapshot: (ev) => setLivePresence(new Set(ev.onlineUserIds)),
+      onUpdate: (ev) =>
+        setLivePresence((prev) => {
+          const next = new Set(prev ?? []);
+          if (ev.online) next.add(ev.userId);
+          else next.delete(ev.userId);
+          return next;
+        }),
+      // REALTIME-NOTIFICATIONS: entrega em tempo real. Insere (dedupe por id), toca o
+      // som (AC4) e deixa o contador/título (AC5) reagirem ao novo estado.
+      onNotification: (ev) =>
+        setNotifications((prev) => {
+          if (prev.some((n) => n.id === ev.id)) return prev;
+          playNotificationSound();
+          return [{ ...ev, read: false }, ...prev];
+        }),
+    });
+    if (!socket) return;
+
+    return () => {
+      socket.off();
+      socket.disconnect();
+      setLivePresence(null);
+    };
+  }, [authenticated, authUserId]);
+
+  // Destrava o áudio no 1º gesto do usuário (política de autoplay — AC4/R2).
+  useEffect(() => {
+    registerAudioUnlock();
+  }, []);
+
+  // Notificações persistidas: carrega ao (re)autenticar e mantém em dia junto ao
+  // polling leve (cobre leitura em outra aba/dispositivo e catch-up de offline).
+  useEffect(() => {
+    if (!authenticated) {
+      setNotifications([]);
+      return;
+    }
+    loadNotifications();
+    const POLL_MS = 15000;
+    const id = setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        loadNotifications();
+      }
+    }, POLL_MS);
+    return () => clearInterval(id);
+  }, [authenticated, authUserId, loadNotifications]);
+
+  // Título da aba com `(N)` (estilo Facebook antigo — AC5). N = notificações não
+  // lidas; volta ao título base quando zera.
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const base = document.title.replace(/^\(\d+\)\s*/, "") || "CRM Orbit";
+    document.title = unreadNotifications > 0 ? `(${unreadNotifications}) ${base}` : base;
+  }, [unreadNotifications]);
+
+  // Q2: ao abrir/focar uma conversa no Inbox, marca como lidas as notificações
+  // relacionadas a ela (otimista + backend).
+  useEffect(() => {
+    if (!authenticated || !selectedConversationId) return;
+    const hasUnread = notifications.some(
+      (n) => !n.read && n.conversationId === selectedConversationId,
+    );
+    if (!hasUnread) return;
+    setNotifications((prev) =>
+      prev.map((n) =>
+        n.conversationId === selectedConversationId ? { ...n, read: true } : n,
+      ),
+    );
+    apiClient.markNotificationsRead({ conversationId: selectedConversationId }).catch(() => {});
+  }, [authenticated, selectedConversationId, notifications]);
+
   if (loading && !state) {
     return <WorkspaceSkeleton variant={skeletonVariantForPath(pathname)} />;
   }
@@ -219,16 +369,19 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
     );
   }
 
-  if (!authenticated || !state || !currentUser) {
+  if (!authenticated || !state || !displayState || !currentUser) {
     return <LoginView onAuthenticated={handleAuthenticated} />;
   }
 
   const ctxValue: WorkspaceContextValue = {
-    state,
+    state: displayState,
     currentUser,
     can,
     isDeveloper,
     unreadTotal,
+    notifications,
+    unreadNotifications,
+    markAllNotificationsRead,
     loadState,
     notify,
     selectedConversationId,
@@ -409,30 +562,42 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
                                 : "bg-slate-400",
                           )}
                         />
-                        <select
-                          aria-label="Status de presença"
-                          value={currentUser.presence}
-                          disabled={!currentUser.isActive}
-                          onChange={async (e) => {
-                            try {
-                              await apiClient.updateTeamMember(currentUser.id, {
-                                presence: e.target.value as PresenceStatus,
-                              });
-                              await loadState();
-                            } catch (err) {
-                              if (err instanceof UnauthorizedError) {
-                                handleLogout();
-                              } else {
-                                notify(err instanceof Error ? err.message : "Erro ao atualizar status.");
+                        {/* Online/offline é automático (presença por conexão). Só
+                            admin/dev (presence:set-status) definem status manual. */}
+                        {can("presence:set-status") ? (
+                          <select
+                            aria-label="Status de presença"
+                            value={currentUser.presence}
+                            disabled={!currentUser.isActive}
+                            onChange={async (e) => {
+                              try {
+                                await apiClient.updateTeamMember(currentUser.id, {
+                                  presence: e.target.value as PresenceStatus,
+                                });
+                                await loadState();
+                              } catch (err) {
+                                if (err instanceof UnauthorizedError) {
+                                  handleLogout();
+                                } else {
+                                  notify(err instanceof Error ? err.message : "Erro ao atualizar status.");
+                                }
                               }
-                            }
-                          }}
-                          className="bg-transparent text-[11px] font-medium text-slate-600 focus:outline-none"
-                        >
-                          <option value="online">Online</option>
-                          <option value="busy">Ausente</option>
-                          <option value="offline">Offline</option>
-                        </select>
+                            }}
+                            className="bg-transparent text-[11px] font-medium text-slate-600 focus:outline-none"
+                          >
+                            <option value="online">Online</option>
+                            <option value="busy">Ausente</option>
+                            <option value="offline">Offline</option>
+                          </select>
+                        ) : (
+                          <span className="text-[11px] font-medium text-slate-600">
+                            {currentUser.presence === "online"
+                              ? "Online"
+                              : currentUser.presence === "busy"
+                                ? "Ausente"
+                                : "Offline"}
+                          </span>
+                        )}
                       </div>
                       <button
                         type="button"

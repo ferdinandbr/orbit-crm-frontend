@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import {
   Bell,
   ChevronDown,
+  Clock,
   Kanban,
   LayoutDashboard,
   LogOut,
@@ -15,6 +16,18 @@ import {
 import { NAV_ITEMS, type NavKey } from "@/lib/nav";
 import { cn, getInitials } from "@/lib/utils";
 import { useWorkspace } from "./WorkspaceContext";
+
+/** Rótulo de tempo curto para a lista de notificações (ex.: "agora", "5 min", "2 h", "3 d"). */
+function formatNotifTime(iso: string): string {
+  const then = new Date(iso).getTime();
+  if (!Number.isFinite(then)) return "";
+  const diffMin = Math.floor((Date.now() - then) / 60000);
+  if (diffMin < 1) return "agora";
+  if (diffMin < 60) return `${diffMin} min`;
+  const diffH = Math.floor(diffMin / 60);
+  if (diffH < 24) return `${diffH} h`;
+  return `${Math.floor(diffH / 24)} d`;
+}
 
 interface Result {
   key: string;
@@ -31,7 +44,9 @@ export function TopNavbar() {
     state,
     currentUser,
     can,
-    unreadTotal,
+    notifications,
+    unreadNotifications,
+    markAllNotificationsRead,
     navigateTo,
     openConversation,
     logout,
@@ -167,11 +182,6 @@ export function TopNavbar() {
     }
   };
 
-  const unreadConvs = useMemo(
-    () => state.conversations.filter((c) => c.unreadCount > 0).slice(0, 8),
-    [state.conversations],
-  );
-
   return (
     <header className="relative z-30 flex h-16 shrink-0 items-center gap-3 border-b border-slate-200 bg-white px-4">
       {/* Busca (abre o command palette) */}
@@ -188,7 +198,8 @@ export function TopNavbar() {
       </button>
 
       <div className="ml-auto flex items-center gap-1.5">
-        {/* Notificações */}
+        {/* Notificações (REALTIME-NOTIFICATIONS): centro das notificações persistidas
+            do usuário; o badge/`(N)` do título contam as NÃO lidas. */}
         <div className="relative">
           <button
             type="button"
@@ -200,9 +211,9 @@ export function TopNavbar() {
             title="Notificações"
           >
             <Bell className="h-5 w-5" />
-            {unreadTotal > 0 && (
+            {unreadNotifications > 0 && (
               <span className="absolute right-1 top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#16A34A] px-1 text-[10px] font-bold text-white">
-                {unreadTotal > 99 ? "99+" : unreadTotal}
+                {unreadNotifications > 99 ? "99+" : unreadNotifications}
               </span>
             )}
           </button>
@@ -215,37 +226,60 @@ export function TopNavbar() {
                 className="fixed inset-0 z-40 cursor-default"
               />
               <div className="absolute right-0 top-11 z-50 w-80 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
-                <div className="border-b border-slate-100 px-4 py-2.5 text-xs font-bold text-slate-700">
-                  Notificações {unreadTotal > 0 && `(${unreadTotal} não lidas)`}
+                <div className="flex items-center justify-between gap-2 border-b border-slate-100 px-4 py-2.5">
+                  <span className="text-xs font-bold text-slate-700">
+                    Notificações {unreadNotifications > 0 && `(${unreadNotifications} não lidas)`}
+                  </span>
+                  {unreadNotifications > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => markAllNotificationsRead()}
+                      className="shrink-0 text-[11px] font-semibold text-emerald-600 hover:text-emerald-700"
+                    >
+                      Marcar todas como lidas
+                    </button>
+                  )}
                 </div>
                 <div className="max-h-80 overflow-y-auto">
-                  {unreadConvs.length === 0 && (
+                  {notifications.length === 0 && (
                     <p className="px-4 py-6 text-center text-xs text-slate-400">Tudo em dia por aqui 🎉</p>
                   )}
-                  {unreadConvs.map((c) => (
+                  {notifications.map((n) => (
                     <button
-                      key={c.id}
+                      key={n.id}
                       type="button"
                       onClick={() => {
-                        openConversation(c.id);
+                        if (n.conversationId) openConversation(n.conversationId);
                         setNotifOpen(false);
                       }}
-                      className="flex w-full items-start gap-2.5 px-4 py-2.5 text-left hover:bg-slate-50"
+                      className={cn(
+                        "flex w-full items-start gap-2.5 px-4 py-2.5 text-left hover:bg-slate-50",
+                        !n.read && "bg-emerald-50/60",
+                      )}
                     >
                       <div
-                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[11px] font-bold text-white"
-                        style={{ backgroundColor: c.avatarBg }}
+                        className={cn(
+                          "mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full",
+                          n.type === "no_human_response"
+                            ? "bg-amber-100 text-amber-600"
+                            : "bg-emerald-100 text-emerald-600",
+                        )}
                       >
-                        {getInitials(c.contactName)}
+                        {n.type === "no_human_response" ? (
+                          <Clock className="h-4 w-4" />
+                        ) : (
+                          <MessageSquare className="h-4 w-4" />
+                        )}
                       </div>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="truncate text-xs font-bold text-slate-900">{c.contactName}</span>
-                          <span className="shrink-0 rounded-full bg-[#16A34A] px-1.5 text-[10px] font-bold text-white">
-                            {c.unreadCount}
-                          </span>
+                          <span className="truncate text-xs font-bold text-slate-900">{n.title}</span>
+                          {!n.read && (
+                            <span className="h-2 w-2 shrink-0 rounded-full bg-[#16A34A]" aria-hidden />
+                          )}
                         </div>
-                        <p className="truncate text-[11px] text-slate-500">{c.lastMessagePreview}</p>
+                        <p className="truncate text-[11px] text-slate-500">{n.body}</p>
+                        <p className="mt-0.5 text-[10px] text-slate-400">{formatNotifTime(n.createdAt)}</p>
                       </div>
                     </button>
                   ))}

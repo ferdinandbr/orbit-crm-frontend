@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Copy,
   LogOut,
+  MoreVertical,
   Plus,
   QrCode,
   RefreshCw,
@@ -15,7 +16,6 @@ import {
 import { API_BASE_URL, apiClient } from "@/lib/api-client";
 import type {
   ChannelSession,
-  EvolutionSecretTtl,
   MetaTemplate,
   Organization,
   TemplateCategory,
@@ -29,10 +29,12 @@ interface SettingsViewProps {
   metaTemplates: MetaTemplate[];
   onRefreshState: () => Promise<void>;
   onNotify: (msg: string) => void;
-  /** Pode criar/alterar a config da Evolution API (URL, instância, chaves). */
+  /** Pode criar/alterar a config da Evolution Go (URL, instância, chaves). */
   canEditEvolutionConfig: boolean;
   /** Pode operar canais: travas anti-bloqueio, leitura de QR, etc. */
   canEditChannels: boolean;
+  /** Pode definir o canal padrão e ativar/desativar canais (channels:manage). */
+  canManageChannels?: boolean;
   /** Pode desconectar / sair da instância (logout). Restrito a admins e devs. */
   canDisconnectChannel?: boolean;
   canCreateMetaChannel?: boolean;
@@ -53,6 +55,7 @@ export function SettingsView({
   onNotify,
   canEditEvolutionConfig,
   canEditChannels,
+  canManageChannels = false,
   canDisconnectChannel = false,
   canCreateMetaChannel = true,
   canDeleteChannel = true,
@@ -75,15 +78,12 @@ export function SettingsView({
     evolutionChannels.find((c) => c.id === selectedEvolutionId) ?? evolutionChannels[0];
   const metaChannel = metaChannels.find((c) => c.id === selectedMetaId) ?? metaChannels[0];
 
-  // Evolution API form
+  // Evolution Go form
   const [evolutionBaseUrl, setEvolutionBaseUrl] = useState(evolutionChannel?.evolutionBaseUrl ?? "");
   const [evolutionInstanceName, setEvolutionInstanceName] = useState(
     evolutionChannel?.evolutionInstanceName ?? "",
   );
   const [evolutionApiKey, setEvolutionApiKey] = useState(evolutionChannel?.evolutionApiKey ?? "");
-  const [evolutionWebhookSecret, setEvolutionWebhookSecret] = useState(
-    evolutionChannel?.evolutionWebhookSecret ?? "",
-  );
   const [antiBan, setAntiBan] = useState(
     evolutionChannel?.antiBan ?? {
       throttleMinMs: 1800,
@@ -95,14 +95,13 @@ export function SettingsView({
       stopOptOutEnabled: true,
     },
   );
-  const [secretTtl, setSecretTtl] = useState<EvolutionSecretTtl>("never");
-  const [generatingSecret, setGeneratingSecret] = useState(false);
-  const [lastGeneratedSecret, setLastGeneratedSecret] = useState<string | null>(null);
   const [evolutionQrImg, setEvolutionQrImg] = useState<string | null>(null);
   const [evolutionQrError, setEvolutionQrError] = useState<string | null>(null);
   const [loadingQr, setLoadingQr] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
   const [waitingScan, setWaitingScan] = useState(false);
+  const [channelMenuOpen, setChannelMenuOpen] = useState<string | null>(null);
+  const channelMenuRef = useRef<HTMLDivElement | null>(null);
   const qrPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const stopQrPolling = () => {
@@ -112,6 +111,16 @@ export function SettingsView({
     }
     setWaitingScan(false);
   };
+
+  useEffect(() => {
+    const handler = (e: MouseEvent) => {
+      if (channelMenuRef.current && !channelMenuRef.current.contains(e.target as Node)) {
+        setChannelMenuOpen(null);
+      }
+    };
+    document.addEventListener("mousedown", handler);
+    return () => document.removeEventListener("mousedown", handler);
+  }, []);
 
   // Enquanto o QR está na tela, o Baileys não "avisa" o CRM — então consultamos
   // o estado da instância em intervalo. Isso detecta o pareamento (state=open) e
@@ -168,7 +177,6 @@ export function SettingsView({
     setEvolutionBaseUrl(evolutionChannel?.evolutionBaseUrl ?? "");
     setEvolutionInstanceName(evolutionChannel?.evolutionInstanceName ?? "");
     setEvolutionApiKey(evolutionChannel?.evolutionApiKey ?? "");
-    setEvolutionWebhookSecret(evolutionChannel?.evolutionWebhookSecret ?? "");
     if (evolutionChannel?.antiBan) setAntiBan(evolutionChannel.antiBan);
   }, [evolutionChannel]);
 
@@ -200,7 +208,6 @@ export function SettingsView({
         evolutionBaseUrl,
         evolutionInstanceName,
         evolutionApiKey,
-        evolutionWebhookSecret,
         antiBan,
       });
 
@@ -214,7 +221,7 @@ export function SettingsView({
       if (!testRes.ok) {
         setEvolutionFeedback({
           ok: false,
-          msg: testRes.error ?? "Falha ao validar na Evolution API (credenciais salvas).",
+          msg: testRes.error ?? "Falha ao validar na Evolution Go (credenciais salvas).",
         });
         await onRefreshState();
         return;
@@ -225,8 +232,8 @@ export function SettingsView({
         phoneNumber: testRes.phoneNumber ?? evolutionChannel.phoneNumber,
       });
       await onRefreshState();
-      setEvolutionFeedback({ ok: true, msg: testRes.message ?? "Evolution API conectada." });
-      onNotify("Configurações da Evolution API e travas anti-bloqueio salvas.");
+      setEvolutionFeedback({ ok: true, msg: testRes.message ?? "Evolution Go conectada." });
+      onNotify("Configurações da Evolution Go e travas anti-bloqueio salvas.");
     } finally {
       setTestingEvolution(false);
     }
@@ -242,7 +249,7 @@ export function SettingsView({
       await apiClient.updateChannel(evolutionChannel.id, { antiBan });
       await onRefreshState();
       setEvolutionFeedback({ ok: true, msg: "Travas anti-bloqueio salvas." });
-      onNotify("Travas anti-bloqueio da Evolution API salvas.");
+      onNotify("Travas anti-bloqueio da Evolution Go salvas.");
     } catch (err) {
       setEvolutionFeedback({
         ok: false,
@@ -250,32 +257,6 @@ export function SettingsView({
       });
     } finally {
       setTestingEvolution(false);
-    }
-  };
-
-  const handleGenerateSecret = async () => {
-    if (!evolutionChannel) return;
-    setGeneratingSecret(true);
-    setEvolutionFeedback(null);
-    try {
-      const res = await apiClient.regenerateEvolutionWebhookSecret(evolutionChannel.id, secretTtl);
-      setEvolutionWebhookSecret(res.secret);
-      setLastGeneratedSecret(res.secret);
-      await onRefreshState();
-      setEvolutionFeedback({
-        ok: true,
-        msg: `Novo webhook secret gerado${
-          res.expiresAt ? ` (expira em ${new Date(res.expiresAt).toLocaleString("pt-BR")})` : " (sem expiração)"
-        }. Copie-o e atualize o header x-webhook-secret na Evolution.`,
-      });
-      onNotify("Novo webhook secret gerado.");
-    } catch (err) {
-      setEvolutionFeedback({
-        ok: false,
-        msg: err instanceof Error ? err.message : "Falha ao gerar o webhook secret.",
-      });
-    } finally {
-      setGeneratingSecret(false);
     }
   };
 
@@ -288,7 +269,7 @@ export function SettingsView({
       setEvolutionQrImg(res.qrImageBase64);
       if (res.status === "open") {
         stopQrPolling();
-        onNotify("Instância Evolution API já está conectada (open)!");
+        onNotify("Instância Evolution Go já está conectada (open)!");
       } else {
         // Começa a aguardar o scan: detecta o pareamento e renova o QR.
         startQrPolling(evolutionChannel.id);
@@ -297,7 +278,7 @@ export function SettingsView({
     } catch (err) {
       stopQrPolling();
       setEvolutionQrImg(null);
-      setEvolutionQrError(err instanceof Error ? err.message : "Erro ao buscar QR Code na Evolution API.");
+      setEvolutionQrError(err instanceof Error ? err.message : "Erro ao buscar QR Code na Evolution Go.");
     } finally {
       setLoadingQr(false);
     }
@@ -413,17 +394,41 @@ export function SettingsView({
     }
   };
 
+  // --- Canal padrão e ativação (channels:manage) --------------------------
+  const [channelMgmtBusy, setChannelMgmtBusy] = useState<string | null>(null);
+
+  const handleSetDefaultChannel = async (channelId: string) => {
+    setChannelMgmtBusy(`default:${channelId}`);
+    try {
+      await apiClient.updateOrganization(organization.id, { defaultChannelId: channelId });
+      await onRefreshState();
+      onNotify("Canal padrão atualizado.");
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "Erro ao definir o canal padrão.");
+    } finally {
+      setChannelMgmtBusy(null);
+    }
+  };
+
+  const handleToggleChannelActive = async (channel: ChannelSession) => {
+    setChannelMgmtBusy(`active:${channel.id}`);
+    try {
+      await apiClient.updateChannel(channel.id, { isActive: !channel.isActive });
+      // Ao desativar o canal padrão, limpa o padrão para evitar estado órfão.
+      if (channel.isActive && organization.defaultChannelId === channel.id) {
+        await apiClient.updateOrganization(organization.id, { defaultChannelId: null });
+      }
+      await onRefreshState();
+      onNotify(channel.isActive ? "Canal desativado." : "Canal ativado.");
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "Erro ao alterar o estado do canal.");
+    } finally {
+      setChannelMgmtBusy(null);
+    }
+  };
+
   const evolutionWebhookUrl = `${API_BASE_URL}/webhooks/evolution/${evolutionChannel?.webhookPathToken ?? ""}`;
 
-  const secretExpiresAt = evolutionChannel?.evolutionWebhookSecretExpiresAt ?? null;
-  const secretExpired = !!secretExpiresAt && new Date(secretExpiresAt).getTime() < Date.now();
-  const secretStatusLabel = !evolutionChannel?.evolutionWebhookSecretSet
-    ? "nenhum secret configurado"
-    : !secretExpiresAt
-      ? "sem expiração"
-      : secretExpired
-        ? `expirado em ${new Date(secretExpiresAt).toLocaleDateString("pt-BR")}`
-        : `expira em ${new Date(secretExpiresAt).toLocaleDateString("pt-BR")}`;
   const metaWebhookUrl = `${API_BASE_URL}/webhooks/meta/${metaChannel?.webhookPathToken ?? ""}`;
 
   return (
@@ -432,10 +437,10 @@ export function SettingsView({
         <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           <div>
             <h2 className="text-lg font-bold text-slate-900">
-              Configurações de Canais WhatsApp ({organization.name})
+              Configurações de Canais WhatsApp
             </h2>
             <p className="text-xs text-slate-500">
-              Conecte instâncias reais da Evolution API (QR Code) e da API Oficial da Meta com travas anti-bloqueio.
+              Conecte instâncias reais da Evolution Go (QR Code) e da API Oficial da Meta com travas anti-bloqueio.
             </p>
           </div>
 
@@ -449,7 +454,7 @@ export function SettingsView({
               )}
             >
               <QrCode className="h-4 w-4" />
-              Evolution API (QR)
+              Evolution Go (QR)
             </button>
             <button
               type="button"
@@ -493,7 +498,7 @@ export function SettingsView({
                     try {
                       const created = await apiClient.createChannel({
                         provider: "evolution",
-                        displayName: "WhatsApp QR (Evolution API)",
+                        displayName: "WhatsApp QR (Evolution Go)",
                       });
                       setSelectedEvolutionId(created.id);
                       await onRefreshState();
@@ -518,13 +523,23 @@ export function SettingsView({
                 >
                   <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                     <div>
-                      <h3 className="text-sm font-bold text-slate-900">Conexão Evolution API (Baileys v2)</h3>
+                      <h3 className="text-sm font-bold text-slate-900">Conexão Evolution Go (Baileys v2)</h3>
                       <p className="text-xs text-slate-500">
                         {evolutionChannel.displayName}{" "}
                         {evolutionChannel.phoneNumber ? `· ${evolutionChannel.phoneNumber}` : ""}
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
+                      {organization.defaultChannelId === evolutionChannel.id && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1 text-[11px] font-bold text-emerald-700">
+                          <CheckCircle2 className="h-3 w-3" /> Padrão
+                        </span>
+                      )}
+                      {!evolutionChannel.isActive && (
+                        <span className="rounded-full bg-slate-200 px-2.5 py-1 text-[11px] font-bold text-slate-600">
+                          Inativo
+                        </span>
+                      )}
                       <span
                         className={cn(
                           "rounded-full px-3 py-1 text-xs font-bold",
@@ -533,33 +548,77 @@ export function SettingsView({
                             : "bg-amber-100 text-amber-800",
                         )}
                       >
-                        {evolutionChannel.status === "connected" ? "Conectado" : "Desconectado / QR"}
+                        {evolutionChannel.status === "connected" ? "Conectado" : "Desconectado"}
                       </span>
-                      {canDeleteChannel && evolutionChannels.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            try {
-                              await apiClient.deleteChannel(evolutionChannel.id);
-                              setSelectedEvolutionId("");
-                              await onRefreshState();
-                              onNotify("Canal removido.");
-                            } catch (err) {
-                              onNotify(err instanceof Error ? err.message : "Erro ao remover canal.");
-                            }
-                          }}
-                          title="Remover canal"
-                          className="rounded-lg border border-slate-200 p-1.5 text-slate-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                      {(canManageChannels || canDeleteChannel) && (
+                        <div className="relative" ref={channelMenuOpen === evolutionChannel.id ? channelMenuRef : undefined}>
+                          <button
+                            type="button"
+                            onClick={() => setChannelMenuOpen(channelMenuOpen === evolutionChannel.id ? null : evolutionChannel.id)}
+                            className="rounded-lg border border-slate-200 p-1.5 text-slate-400 hover:bg-slate-50 hover:text-slate-600"
+                          >
+                            <MoreVertical className="h-4 w-4" />
+                          </button>
+                          {channelMenuOpen === evolutionChannel.id && (
+                            <div className="absolute right-0 top-full z-50 mt-1 min-w-[180px] rounded-xl border border-slate-200 bg-white py-1 shadow-lg">
+                              {canManageChannels && evolutionChannel.isActive && organization.defaultChannelId !== evolutionChannel.id && (
+                                <button
+                                  type="button"
+                                  disabled={channelMgmtBusy !== null}
+                                  onClick={() => { setChannelMenuOpen(null); handleSetDefaultChannel(evolutionChannel.id); }}
+                                  className="flex w-full items-center gap-2 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                                >
+                                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                                  Definir como padrão
+                                </button>
+                              )}
+                              {canManageChannels && (
+                                <button
+                                  type="button"
+                                  disabled={channelMgmtBusy !== null}
+                                  onClick={() => { setChannelMenuOpen(null); handleToggleChannelActive(evolutionChannel); }}
+                                  className={cn(
+                                    "flex w-full items-center gap-2 px-3 py-2 text-xs font-semibold hover:bg-slate-50 disabled:opacity-50",
+                                    evolutionChannel.isActive ? "text-rose-600" : "text-emerald-700",
+                                  )}
+                                >
+                                  <Wifi className="h-3.5 w-3.5" />
+                                  {evolutionChannel.isActive ? "Desativar canal" : "Ativar canal"}
+                                </button>
+                              )}
+                              {canDeleteChannel && (
+                                <>
+                                  <div className="my-1 border-t border-slate-100" />
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      setChannelMenuOpen(null);
+                                      try {
+                                        await apiClient.deleteChannel(evolutionChannel.id);
+                                        setSelectedEvolutionId("");
+                                        await onRefreshState();
+                                        onNotify("Canal removido.");
+                                      } catch (err) {
+                                        onNotify(err instanceof Error ? err.message : "Erro ao remover canal.");
+                                      }
+                                    }}
+                                    className="flex w-full items-center gap-2 px-3 py-2 text-xs font-semibold text-red-600 hover:bg-red-50"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                    Excluir canal
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          )}
+                        </div>
                       )}
                     </div>
                   </div>
 
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div>
-                      <label className="text-xs font-semibold text-slate-700">URL da Evolution API *</label>
+                      <label className="text-xs font-semibold text-slate-700">URL da Evolution Go *</label>
                       <input
                         type="url"
                         required
@@ -590,101 +649,33 @@ export function SettingsView({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div>
-                      <label className="text-xs font-semibold text-slate-700">Evolution API Key (apikey)</label>
-                      <input
-                        type="password"
-                        disabled={!canEditEvolutionConfig}
-                        placeholder={canEditEvolutionConfig ? undefined : "•••••• (oculto)"}
-                        value={canEditEvolutionConfig ? evolutionApiKey : ""}
-                        onChange={(e) => setEvolutionApiKey(e.target.value)}
-                        className={cn(
-                          "mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm",
-                          !canEditEvolutionConfig && "cursor-not-allowed bg-slate-50 text-slate-500",
-                        )}
-                      />
-                    </div>
-                    <div>
-                      <label className="text-xs font-semibold text-slate-700">Webhook Secret (x-webhook-secret)</label>
-                      <input
-                        type="password"
-                        disabled={!canEditEvolutionConfig}
-                        placeholder={canEditEvolutionConfig ? undefined : "•••••• (oculto)"}
-                        value={canEditEvolutionConfig ? evolutionWebhookSecret : ""}
-                        onChange={(e) => setEvolutionWebhookSecret(e.target.value)}
-                        className={cn(
-                          "mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm",
-                          !canEditEvolutionConfig && "cursor-not-allowed bg-slate-50 text-slate-500",
-                        )}
-                      />
-                    </div>
+                  <div>
+                    <label className="text-xs font-semibold text-slate-700">Token da Instância (apikey) *</label>
+                    <input
+                      type="password"
+                      disabled={!canEditEvolutionConfig}
+                      placeholder={canEditEvolutionConfig ? undefined : "•••••• (oculto)"}
+                      value={canEditEvolutionConfig ? evolutionApiKey : ""}
+                      onChange={(e) => setEvolutionApiKey(e.target.value)}
+                      className={cn(
+                        "mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm",
+                        !canEditEvolutionConfig && "cursor-not-allowed bg-slate-50 text-slate-500",
+                      )}
+                    />
                   </div>
 
-                  <div className="rounded-xl border border-slate-200 bg-white p-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="text-xs">
-                        <span className="font-semibold text-slate-700">Validade do webhook secret:</span>{" "}
-                        <span className={cn("font-medium", secretExpired ? "text-red-600" : "text-slate-600")}>
-                          {secretStatusLabel}
-                        </span>
-                      </div>
-                      {canEditEvolutionConfig && (
-                        <div className="flex items-center gap-2">
-                          <select
-                            value={secretTtl}
-                            onChange={(e) => setSecretTtl(e.target.value as EvolutionSecretTtl)}
-                            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700"
-                          >
-                            <option value="1w">1 semana</option>
-                            <option value="1m">1 mês</option>
-                            <option value="1y">1 ano</option>
-                            <option value="never">Sem expiração</option>
-                          </select>
-                          <button
-                            type="button"
-                            onClick={handleGenerateSecret}
-                            disabled={generatingSecret}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
-                          >
-                            <RefreshCw className={cn("h-3.5 w-3.5", generatingSecret && "animate-spin")} />
-                            {evolutionChannel.evolutionWebhookSecretSet ? "Regenerar secret" : "Gerar secret"}
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                    {canEditEvolutionConfig && lastGeneratedSecret && (
-                      <div className="mt-2 rounded-lg border border-emerald-200 bg-emerald-50/60 p-2.5">
-                        <div className="text-[11px] font-bold uppercase tracking-wide text-emerald-700">
-                          Novo secret (copie agora — não será exibido de novo)
-                        </div>
-                        <div className="mt-1 flex items-center gap-2">
-                          <code className="flex-1 truncate rounded-md border border-emerald-200 bg-white px-2 py-1.5 font-mono text-xs text-slate-800">
-                            {lastGeneratedSecret}
-                          </code>
-                          <button
-                            type="button"
-                            onClick={() => copyText(lastGeneratedSecret)}
-                            className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-white px-2 py-1.5 text-xs font-semibold hover:bg-emerald-50"
-                          >
-                            <Copy className="h-3.5 w-3.5" /> Copiar
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                    {canEditEvolutionConfig && (
-                      <p className="mt-2 text-[11px] text-slate-400">
-                        Ao gerar/regenerar, o secret é salvo na hora. Copie-o e atualize o header{" "}
-                        <code className="font-mono">x-webhook-secret</code> na Evolution — o valor anterior
-                        deixa de valer.
-                      </p>
-                    )}
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-3">
+                    <p className="text-xs text-slate-600">
+                      <span className="font-semibold text-emerald-700">Webhook autenticado automaticamente.</span>{" "}
+                      O Evolution Go envia o token da instância no header <code className="font-mono text-[11px]">apikey</code> em
+                      cada webhook. O CRM valida esse token automaticamente — não é necessário configurar um secret separado.
+                    </p>
                   </div>
 
                   {canEditEvolutionConfig && (
                     <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
                       <div className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
-                        Webhook Evolution API (Configure em Events → messages.upsert)
+                        Webhook Evolution Go (Configure em Events → messages.upsert)
                       </div>
                       <div className="mt-1 flex items-center gap-2">
                         <code className="flex-1 truncate rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800">
@@ -704,7 +695,7 @@ export function SettingsView({
                   <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h4 className="text-xs font-bold text-emerald-900">
-                        Travas de Segurança Anti-Bloqueio (Evolution API)
+                        Travas de Segurança Anti-Bloqueio (Evolution Go)
                       </h4>
                       <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800 ring-1 ring-emerald-200">
                         Enviadas hoje: {antiBan.sentToday} / {antiBan.dailyCap}
@@ -807,7 +798,7 @@ export function SettingsView({
                       className="inline-flex items-center gap-2 rounded-xl bg-[#16A34A] px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                     >
                       <Wifi className="h-4 w-4" />
-                      {testingEvolution ? "Salvando e testando Evolution API..." : "Salvar e Testar Evolution API"}
+                      {testingEvolution ? "Salvando e testando Evolution Go..." : "Salvar e Testar Evolution Go"}
                     </button>
                   ) : canEditChannels ? (
                     <button
@@ -822,7 +813,7 @@ export function SettingsView({
                   ) : null}
                 </form>
 
-                {/* QR Code / Estado da conexão Evolution API */}
+                {/* QR Code / Estado da conexão Evolution Go */}
                 {evolutionChannel.status === "connected" ? (
                   <div className="flex flex-col items-center justify-between rounded-2xl border border-emerald-200 bg-white p-5 text-center shadow-sm">
                     <div>
@@ -861,9 +852,9 @@ export function SettingsView({
                 ) : (
                   <div className="flex flex-col items-center justify-between rounded-2xl border border-slate-200 bg-white p-5 text-center shadow-sm">
                     <div>
-                      <h4 className="text-sm font-bold text-slate-900">QR Code ao Vivo (Evolution API)</h4>
+                      <h4 className="text-sm font-bold text-slate-900">QR Code ao Vivo (Evolution Go)</h4>
                       <p className="mt-1 text-xs text-slate-500">
-                        Busca o QR Code de pareamento direto do endpoint /instance/connect da sua Evolution API.
+                        Busca o QR Code de pareamento direto do endpoint /instance/connect da sua Evolution Go.
                       </p>
                     </div>
 
@@ -874,12 +865,12 @@ export function SettingsView({
                           <div className="h-2.5 w-24 animate-pulse rounded bg-slate-200" />
                         </div>
                       ) : evolutionQrImg ? (
-                        <img src={evolutionQrImg} alt="QR Code Evolution API" className="h-44 w-44 rounded-lg object-contain" />
+                        <img src={evolutionQrImg} alt="QR Code Evolution Go" className="h-44 w-44 rounded-lg object-contain" />
                       ) : evolutionQrError ? (
                         <p className="text-[11px] font-medium text-red-600">{evolutionQrError}</p>
                       ) : (
                         <p className="text-xs text-slate-400">
-                          Salve URL + Instância e clique abaixo para buscar o QR Code na Evolution API.
+                          Salve URL + Instância e clique abaixo para buscar o QR Code na Evolution Go.
                         </p>
                       )}
                     </div>
@@ -900,10 +891,10 @@ export function SettingsView({
                       >
                         <RefreshCw className={cn("h-3.5 w-3.5", (loadingQr || waitingScan) && "animate-spin")} />
                         {loadingQr
-                          ? "Consultando Evolution API..."
+                          ? "Consultando Evolution Go..."
                           : waitingScan
                             ? "Gerar novo QR Code"
-                            : "Buscar QR Code da Evolution API"}
+                            : "Buscar QR Code da Evolution Go"}
                       </button>
                     )}
                   </div>
@@ -965,6 +956,16 @@ export function SettingsView({
                         <p className="text-xs text-slate-500">Validação real na Meta Graph API v21.0.</p>
                       </div>
                       <div className="flex items-center gap-2">
+                        {organization.defaultChannelId === metaChannel.id && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1 text-[11px] font-bold text-emerald-700">
+                            <CheckCircle2 className="h-3 w-3" /> Padrão
+                          </span>
+                        )}
+                        {!metaChannel.isActive && (
+                          <span className="rounded-full bg-slate-200 px-2.5 py-1 text-[11px] font-bold text-slate-600">
+                            Inativo
+                          </span>
+                        )}
                         <span
                           className={cn(
                             "rounded-full px-3 py-1 text-xs font-bold",
@@ -975,24 +976,68 @@ export function SettingsView({
                         >
                           {metaChannel.status === "connected" ? "Conectado" : "Desconectado"}
                         </span>
-                        {canDeleteChannel && metaChannels.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              try {
-                                await apiClient.deleteChannel(metaChannel.id);
-                                setSelectedMetaId("");
-                                await onRefreshState();
-                                onNotify("Canal removido.");
-                              } catch (err) {
-                                onNotify(err instanceof Error ? err.message : "Erro ao remover canal.");
-                              }
-                            }}
-                            title="Remover canal"
-                            className="rounded-lg border border-slate-200 p-1.5 text-slate-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                        {(canManageChannels || canDeleteChannel) && (
+                          <div className="relative" ref={channelMenuOpen === metaChannel.id ? channelMenuRef : undefined}>
+                            <button
+                              type="button"
+                              onClick={() => setChannelMenuOpen(channelMenuOpen === metaChannel.id ? null : metaChannel.id)}
+                              className="rounded-lg border border-slate-200 p-1.5 text-slate-400 hover:bg-slate-50 hover:text-slate-600"
+                            >
+                              <MoreVertical className="h-4 w-4" />
+                            </button>
+                            {channelMenuOpen === metaChannel.id && (
+                              <div className="absolute right-0 top-full z-50 mt-1 min-w-[180px] rounded-xl border border-slate-200 bg-white py-1 shadow-lg">
+                                {canManageChannels && metaChannel.isActive && organization.defaultChannelId !== metaChannel.id && (
+                                  <button
+                                    type="button"
+                                    disabled={channelMgmtBusy !== null}
+                                    onClick={() => { setChannelMenuOpen(null); handleSetDefaultChannel(metaChannel.id); }}
+                                    className="flex w-full items-center gap-2 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                                  >
+                                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                                    Definir como padrão
+                                  </button>
+                                )}
+                                {canManageChannels && (
+                                  <button
+                                    type="button"
+                                    disabled={channelMgmtBusy !== null}
+                                    onClick={() => { setChannelMenuOpen(null); handleToggleChannelActive(metaChannel); }}
+                                    className={cn(
+                                      "flex w-full items-center gap-2 px-3 py-2 text-xs font-semibold hover:bg-slate-50 disabled:opacity-50",
+                                      metaChannel.isActive ? "text-rose-600" : "text-emerald-700",
+                                    )}
+                                  >
+                                    <Wifi className="h-3.5 w-3.5" />
+                                    {metaChannel.isActive ? "Desativar canal" : "Ativar canal"}
+                                  </button>
+                                )}
+                                {canDeleteChannel && (
+                                  <>
+                                    <div className="my-1 border-t border-slate-100" />
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        setChannelMenuOpen(null);
+                                        try {
+                                          await apiClient.deleteChannel(metaChannel.id);
+                                          setSelectedMetaId("");
+                                          await onRefreshState();
+                                          onNotify("Canal removido.");
+                                        } catch (err) {
+                                          onNotify(err instanceof Error ? err.message : "Erro ao remover canal.");
+                                        }
+                                      }}
+                                      className="flex w-full items-center gap-2 px-3 py-2 text-xs font-semibold text-red-600 hover:bg-red-50"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                      Excluir canal
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            )}
+                          </div>
                         )}
                       </div>
                     </div>

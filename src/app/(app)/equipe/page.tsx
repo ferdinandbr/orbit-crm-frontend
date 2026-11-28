@@ -17,6 +17,7 @@ export default function EquipePage() {
       canUpdateUser={can("team:update")}
       canRemove={can("team:remove")}
       canConfigureRouting={can("org:settings")}
+      canSetStatus={can("presence:set-status")}
       onRefreshState={loadState}
       onNotify={notify}
     />

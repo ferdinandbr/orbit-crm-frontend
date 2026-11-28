@@ -13,6 +13,7 @@ export default function DisparosPage() {
       leads={state.leads}
       stages={state.stages}
       campaigns={state.broadcastCampaigns}
+      defaultChannelId={state.activeOrganization.defaultChannelId}
       canSend={can("broadcasts:send")}
       canDelete={can("broadcasts:delete")}
       onRefreshState={loadState}
