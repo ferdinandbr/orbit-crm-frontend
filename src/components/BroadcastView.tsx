@@ -34,6 +34,8 @@ interface BroadcastViewProps {
   leads: Lead[];
   stages: Stage[];
   campaigns: BroadcastCampaign[];
+  /** Canal padrão da org: pré-selecionado no seletor de disparo quando ativo. */
+  defaultChannelId?: string | null;
   canSend?: boolean;
   canDelete?: boolean;
   onRefreshState: () => Promise<void>;
@@ -104,15 +106,31 @@ export function BroadcastView({
   leads,
   stages,
   campaigns,
+  defaultChannelId = null,
   canSend = true,
   canDelete = true,
   onRefreshState,
   onNotify,
 }: BroadcastViewProps) {
-  const [selectedChannelId, setSelectedChannelId] = useState(channels[0]?.id ?? "");
+  // Só canais ATIVOS entram como opção de disparo (AC4/AC6).
+  const activeChannels = useMemo(() => channels.filter((c) => c.isActive), [channels]);
+  // Pré-seleção: canal padrão da org (se ativo), senão o primeiro canal ativo.
+  const preferredChannelId = useMemo(() => {
+    if (defaultChannelId && activeChannels.some((c) => c.id === defaultChannelId)) {
+      return defaultChannelId;
+    }
+    return activeChannels[0]?.id ?? "";
+  }, [defaultChannelId, activeChannels]);
+  const [selectedChannelId, setSelectedChannelId] = useState(preferredChannelId);
+  // Mantém a seleção válida quando os canais ativos/padrão mudam.
+  useEffect(() => {
+    if (!activeChannels.some((c) => c.id === selectedChannelId)) {
+      setSelectedChannelId(preferredChannelId);
+    }
+  }, [activeChannels, preferredChannelId, selectedChannelId]);
   const activeChannel = useMemo(
-    () => channels.find((c) => c.id === selectedChannelId) ?? channels[0],
-    [channels, selectedChannelId],
+    () => activeChannels.find((c) => c.id === selectedChannelId) ?? activeChannels[0],
+    [activeChannels, selectedChannelId],
   );
 
   const isEvolution = activeChannel?.provider === "evolution";
@@ -130,7 +148,7 @@ export function BroadcastView({
   const [recipientsRaw, setRecipientsRaw] = useState("");
   const [selectedStageImport, setSelectedStageImport] = useState("");
 
-  // Evolution API fields + travas anti-ban
+  // Evolution Go fields + travas anti-ban
   const [bodyText, setBodyText] = useState(
     "Olá {{nome}}, tudo bem? Temos uma atualização importante sobre seu atendimento.",
   );
@@ -271,7 +289,7 @@ export function BroadcastView({
 
           {canSend && (
             <div className="flex flex-wrap gap-2">
-              {channels.map((ch) => (
+              {activeChannels.map((ch) => (
                 <button
                   key={ch.id}
                   type="button"
@@ -297,8 +315,20 @@ export function BroadcastView({
           )}
         </div>
 
+        {/* Bloqueio: nenhum canal ATIVO (AC7) */}
+        {canSend && activeChannels.length === 0 && (
+          <div className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-amber-200 bg-amber-50 p-8 text-center">
+            <AlertTriangle className="h-6 w-6 text-amber-600" />
+            <h3 className="text-sm font-bold text-amber-800">Nenhum canal ativo</h3>
+            <p className="max-w-md text-xs text-amber-700">
+              Não há canais WhatsApp ativos nesta organização. Ative um canal em Configurações para
+              executar disparos em massa.
+            </p>
+          </div>
+        )}
+
         {/* Formulário de Nova Campanha */}
-        {canSend ? (
+        {canSend && activeChannels.length > 0 ? (
           <form onSubmit={handleLaunchCampaign} className="grid grid-cols-1 gap-6 lg:grid-cols-3">
           <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-2">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -359,7 +389,7 @@ export function BroadcastView({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-900">
                       <ShieldAlert className="h-4 w-4 text-emerald-700" />
-                      Travas de Segurança Anti-Bloqueio (Evolution API)
+                      Travas de Segurança Anti-Bloqueio (Evolution Go)
                     </div>
                     <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-bold text-emerald-800 ring-1 ring-emerald-200">
                       Consumo hoje: {antiBan.sentToday} / {antiBan.dailyCap}
@@ -628,11 +658,11 @@ export function BroadcastView({
             </div>
           </div>
           </form>
-        ) : (
+        ) : !canSend ? (
           <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-800">
             Modo somente leitura — seu perfil pode consultar o histórico de campanhas abaixo, mas não possui permissão para criar ou executar novos disparos.
           </div>
-        )}
+        ) : null}
 
         {/* Histórico de Campanhas */}
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">

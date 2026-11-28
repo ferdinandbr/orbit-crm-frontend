@@ -1,17 +1,71 @@
 export type UserRole = "developer" | "admin" | "manager" | "agent" | "viewer";
 export type PresenceStatus = "online" | "busy" | "offline";
+
+/**
+ * Eventos do canal de presença em tempo real (serviço socket.io separado).
+ * Mantenha coerente com `presence-service/src/types.ts`.
+ */
+export interface PresenceUpdateEvent {
+  userId: string;
+  online: boolean;
+}
+export interface PresenceSnapshotEvent {
+  onlineUserIds: string[];
+}
+
+/**
+ * Notificação em tempo real (REALTIME-NOTIFICATIONS). Espelha
+ * `presence-service/src/types.ts` (`NotificationEvent`). Mantenha os dois lados
+ * coerentes.
+ */
+export type NotificationType = "assignment" | "no_human_response";
+
+export interface NotificationEvent {
+  id: string;
+  type: NotificationType;
+  conversationId: string | null;
+  contactId: string | null;
+  title: string;
+  body: string;
+  /** ISO timestamp. */
+  createdAt: string;
+}
+
+/** Item persistido (inclui estado de leitura), vindo de `GET /notifications`. */
+export interface NotificationItem extends NotificationEvent {
+  read: boolean;
+}
+
+export interface NotificationsResponse {
+  items: NotificationItem[];
+  unreadCount: number;
+}
 export type RoutingMode = "round_robin" | "manual_queue" | "ai_first";
 export type ChannelProvider = "evolution" | "meta_cloud";
 export type ChannelStatus = "connected" | "scan_qr" | "disconnected" | "error";
-export type EvolutionSecretTtl = "1w" | "1m" | "1y" | "never";
 export type TemplateStatus = "APPROVED" | "PENDING" | "REJECTED";
 export type TemplateCategory = "UTILITY" | "MARKETING" | "AUTHENTICATION";
 export type ConversationStatus = "new_request" | "open" | "resolved";
 export type AssigneeKind = "user" | "ai" | null;
 export type MessageDirection = "inbound" | "outbound" | "internal_note" | "system";
-export type MessageType = "text" | "template" | "invoice" | "location" | "audio";
+export type MessageType =
+  | "text"
+  | "template"
+  | "invoice"
+  | "location"
+  | "audio"
+  | "image"
+  | "document";
 export type DeliveryStatus = "sent" | "delivered" | "read" | "failed";
-export type AssignmentReason = "claim" | "transfer" | "release" | "routing" | "handoff";
+export type AssignmentReason =
+  | "claim"
+  | "transfer"
+  | "release"
+  | "routing"
+  | "handoff"
+  | "inatividade_finalizada"
+  | "inatividade_handoff"
+  | "finalizado_humano";
 
 export interface Organization {
   id: string;
@@ -19,6 +73,12 @@ export interface Organization {
   slug: string;
   niche: string;
   routingMode: RoutingMode;
+  /**
+   * Canal padrão da org (persistido em `settings.defaultChannelId` no backend):
+   * usado para novas conversas iniciadas pelo sistema e como pré-seleção nos
+   * disparos. Não filtra o Inbox. `null` quando não definido.
+   */
+  defaultChannelId: string | null;
   vocabulary: {
     lead: string;
     won: string;
@@ -76,6 +136,11 @@ export interface ChannelSession {
   displayName: string;
   phoneNumber: string;
   status: ChannelStatus;
+  /**
+   * Estado operacional (ativo/inativo), independente do `status` de CONEXÃO.
+   * Canal inativo não inicia novas conversas nem entra como opção de disparo.
+   */
+  isActive: boolean;
   webhookPathToken: string;
   aiEnabledByDefault: boolean;
   evolutionBaseUrl?: string;
@@ -130,6 +195,7 @@ export interface Conversation {
   contactEmail: string;
   contactCompany: string;
   avatarBg: string;
+  avatarUrl?: string | null;
   channelSessionId: string;
   provider: ChannelProvider;
   status: ConversationStatus;
@@ -142,8 +208,10 @@ export interface Conversation {
   metaWindowExpiresAt: string | null;
   lastMessagePreview: string;
   lastMessageTime: string;
-  sentimentScore: number;
   tags: string[];
+  deletedAt?: string | null;
+  deletedByUserId?: string | null;
+  deletedByName?: string | null;
 }
 
 export interface AiTurnTrace {
@@ -154,7 +222,6 @@ export interface AiTurnTrace {
   handoffTriggered: boolean;
   handoffTriggerCode?:
     | "G1_EXPLICIT_HUMAN"
-    | "G2_NEGATIVE_SENTIMENT"
     | "G3_LOW_RAG"
     | "G4_STAGE_REQUIRES_HUMAN"
     | "G5_LOW_CONFIDENCE"
@@ -202,6 +269,13 @@ export interface Message {
     invoiceCode?: string;
     invoiceStatus?: "Aguardando pagamento" | "Pago";
     locationAddress?: string;
+    locationLatitude?: number;
+    locationLongitude?: number;
+    locationName?: string;
+    mediaUrl?: string;
+    mediaType?: "image" | "document";
+    mediaFileName?: string;
+    mediaCaption?: string;
     aiTrace?: AiTurnTrace;
     // Áudio transcrito (igual à visualização do WhatsApp)
     audioTranscript?: string;
@@ -210,6 +284,9 @@ export interface Message {
     transcriptionError?: string;
     audioUrl?: string;
   };
+  deletedAt?: string | null;
+  deletedByUserId?: string | null;
+  deletedByName?: string | null;
 }
 
 export interface AssignmentEvent {
@@ -227,6 +304,7 @@ export interface Pipeline {
   id: string;
   organizationId: string;
   name: string;
+  objective: string | null;
   isDefault: boolean;
 }
 
@@ -241,6 +319,7 @@ export interface Stage {
   isWon: boolean;
   isLost: boolean;
   requiresHuman: boolean;
+  isEntryStage: boolean;
   requiredFields: string[];
 }
 
@@ -269,6 +348,9 @@ export interface Lead {
   notes: string;
   tasks: LeadTask[];
   createdAtLabel: string;
+  deletedAt?: string | null;
+  deletedByUserId?: string | null;
+  deletedByName?: string | null;
 }
 
 export interface AiAgentConfig {
@@ -283,7 +365,6 @@ export interface AiAgentConfig {
   isActive: boolean;
   handoffRules: {
     explicitHumanRequest: boolean;
-    negativeSentimentThreshold: number;
     lowRagConfidenceHandoff: boolean;
     stageRequiresHuman: boolean;
   };
@@ -291,7 +372,39 @@ export interface AiAgentConfig {
   mcpToolsEnabled: string[];
   monthlyBudgetCents: number;
   spentCents: number;
+  /** Funil onde a IA atua. A IA só é acionada para leads neste funil. */
+  defaultPipelineId: string | null;
+  /** Política de finalização por inatividade do cliente. */
+  inactivityPolicy: InactivityPolicy;
 }
+
+/** Ação tomada quando o cliente fica em silêncio além do tempo configurado. */
+export type InactivityAction = "handoff" | "close";
+
+/** Política de finalização por inatividade, configurada por agente. */
+export interface InactivityPolicy {
+  enabled: boolean;
+  /** Minutos de silêncio até acionar. Faixa válida: 10..1440. */
+  timeoutMinutes: number;
+  onTimeout: InactivityAction;
+  /** Mensagem de encerramento (modo close). Vazio = usa o texto padrão. */
+  closingMessage: string;
+}
+
+/** Limites da política de inatividade (validados também no backend). */
+export const INACTIVITY_TIMEOUT_MIN = 10;
+export const INACTIVITY_TIMEOUT_MAX = 1440;
+
+/** Texto padrão usado quando `closingMessage` está vazio. */
+export const DEFAULT_INACTIVITY_CLOSING_MESSAGE =
+  "Como não tivemos retorno por aqui, estou encerrando este atendimento. Qualquer coisa, é só chamar que retomamos.";
+
+export const DEFAULT_INACTIVITY_POLICY: InactivityPolicy = {
+  enabled: false,
+  timeoutMinutes: 60,
+  onTimeout: "handoff",
+  closingMessage: "",
+};
 
 export interface KnowledgeSource {
   id: string;
@@ -403,7 +516,6 @@ export interface DashboardSummary {
     newRequestsCount: number;
     resolvedConversationsCount: number;
     aiActiveConversationsCount: number;
-    averageSentimentPercent: number;
   };
   dailyActivity: Array<{
     date: string;
@@ -454,7 +566,6 @@ export interface AgentTurnResult {
   moveToStageId?: string;
   moveToStageName?: string;
   tagsToAdd: string[];
-  sentimentScore: number;
   trace: AiTurnTrace;
 }
 
