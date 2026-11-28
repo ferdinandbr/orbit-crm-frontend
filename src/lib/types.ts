@@ -356,6 +356,72 @@ export interface BroadcastCampaign {
   createdAtLabel: string;
 }
 
+// ─── JORNADAS ──────────────────────────────────────────
+
+export type JourneyStatus = "draft" | "active" | "paused" | "archived";
+export type JourneyTriggerType = "manual" | "contact_created" | "tag_added" | "stage_changed" | "message_received";
+export type JourneyStepType = "event" | "wait" | "condition" | "send_message" | "move_stage" | "add_tag" | "assign_user";
+export type JourneySessionStatus = "running" | "waiting" | "completed" | "cancelled" | "error";
+
+export interface JourneyStepBranch {
+  label: string;
+  condition: Record<string, unknown>;
+  nextStepId: string | null;
+}
+
+export interface JourneyStep {
+  id: string;
+  journeyId: string;
+  type: JourneyStepType;
+  label: string;
+  position: number;
+  positionX: number;
+  positionY: number;
+  config: Record<string, unknown>;
+  nextStepId: string | null;
+  branches: JourneyStepBranch[];
+}
+
+export interface Journey {
+  id: string;
+  organizationId: string;
+  name: string;
+  description: string;
+  status: JourneyStatus;
+  triggerType: JourneyTriggerType;
+  triggerConfig: Record<string, unknown>;
+  channelSessionId: string | null;
+  steps: JourneyStep[];
+  sessionsCount?: number;
+  activeSessionsCount?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface JourneySessionLog {
+  id: string;
+  stepId: string | null;
+  stepType: string;
+  action: string;
+  result: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface JourneySession {
+  id: string;
+  journeyId: string;
+  contactId: string;
+  conversationId: string | null;
+  currentStepId: string | null;
+  status: JourneySessionStatus;
+  context: Record<string, unknown>;
+  waitUntil: string | null;
+  error: string | null;
+  startedAt: string;
+  completedAt: string | null;
+  logs?: JourneySessionLog[];
+}
+
 export interface TenantStateResponse {
   dbMode: "postgres";
   organizations: Organization[];
@@ -377,6 +443,7 @@ export interface TenantStateResponse {
   knowledgeSources: KnowledgeSource[];
   quickReplies: QuickReply[];
   broadcastCampaigns: BroadcastCampaign[];
+  journeys: Journey[];
 }
 
 export interface DashboardSummary {
