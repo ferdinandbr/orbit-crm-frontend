@@ -362,6 +362,28 @@ export type JourneyStatus = "draft" | "active" | "paused" | "archived";
 export type JourneyTriggerType = "manual" | "contact_created" | "tag_added" | "stage_changed" | "message_received";
 export type JourneyStepType = "event" | "wait" | "condition" | "send_message" | "move_stage" | "add_tag" | "assign_user";
 export type JourneySessionStatus = "running" | "waiting" | "completed" | "cancelled" | "error";
+export type JourneyAudienceType = "all_contacts" | "lead_filter" | "csv" | "manual";
+
+export interface JourneyAudienceFilter {
+  source: "contacts" | "leads";
+  leadStatus?: ("open" | "won" | "lost")[];
+  pipelineIds?: string[];
+  stageIds?: string[];
+  tags?: string[];
+}
+
+export interface JourneyAudienceRecipient {
+  name: string;
+  phone: string;
+  contactId?: string;
+}
+
+export interface JourneyAudience {
+  type: JourneyAudienceType;
+  filter?: JourneyAudienceFilter;
+  recipients?: JourneyAudienceRecipient[];
+  estimatedCount?: number;
+}
 
 export interface JourneyStepBranch {
   label: string;
@@ -390,6 +412,7 @@ export interface Journey {
   status: JourneyStatus;
   triggerType: JourneyTriggerType;
   triggerConfig: Record<string, unknown>;
+  audience: JourneyAudience;
   channelSessionId: string | null;
   steps: JourneyStep[];
   sessionsCount?: number;
