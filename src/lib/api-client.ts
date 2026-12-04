@@ -9,6 +9,10 @@ import type {
   DashboardSummary,
   EvolutionAntiBanConfig,
   EvolutionSecretTtl,
+  Journey,
+  JourneyAudience,
+  JourneyStatus,
+  JourneyStep,
   KnowledgeSource,
   Lead,
   LeadTask,
@@ -138,8 +142,10 @@ export const apiClient = {
     return apiRequest<TenantStateResponse>("/state");
   },
 
-  getDashboard(days = 7): Promise<DashboardSummary> {
-    return apiRequest<DashboardSummary>(`/dashboard?days=${days}`);
+  getDashboard(days = 7, pipelineId?: string): Promise<DashboardSummary> {
+    const params = new URLSearchParams({ days: String(days) });
+    if (pipelineId) params.set("pipelineId", pipelineId);
+    return apiRequest<DashboardSummary>(`/dashboard?${params}`);
   },
 
   updateOrganization(
@@ -536,6 +542,60 @@ export const apiClient = {
     return apiRequest(`/broadcasts/${id}`, { method: "DELETE" });
   },
 
+  createJourney(payload: {
+    name: string;
+    description?: string;
+    audience?: JourneyAudience;
+    triggerType?: string;
+    channelSessionId?: string;
+  }): Promise<Journey> {
+    return apiRequest<Journey>("/journeys", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateJourney(
+    journeyId: string,
+    patch: {
+      name?: string;
+      description?: string;
+      status?: JourneyStatus;
+      triggerType?: string;
+      triggerConfig?: Record<string, unknown>;
+      audience?: JourneyAudience;
+      channelSessionId?: string | null;
+    },
+  ): Promise<void> {
+    return apiRequest(`/journeys/${journeyId}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
+  },
+
+  deleteJourney(journeyId: string): Promise<void> {
+    return apiRequest(`/journeys/${journeyId}`, { method: "DELETE" });
+  },
+
+  saveJourneySteps(
+    journeyId: string,
+    steps: Array<Partial<JourneyStep> & { type: string }>,
+  ): Promise<JourneyStep[]> {
+    return apiRequest<JourneyStep[]>(`/journeys/${journeyId}/steps`, {
+      method: "PUT",
+      body: JSON.stringify({ steps }),
+    });
+  },
+
+  resolveJourneyAudience(
+    audience: JourneyAudience,
+  ): Promise<{ estimatedCount: number; sample: Array<{ name: string; phone: string }> }> {
+    return apiRequest("/journeys/resolve-audience", {
+      method: "POST",
+      body: JSON.stringify({ audience }),
+    });
+  },
+
   updateProfileAvatar(avatarUrl: string | null): Promise<void> {
     return apiRequest("/profile/avatar", {
       method: "PATCH",
@@ -559,5 +619,13 @@ export const apiClient = {
       method: "POST",
       body: JSON.stringify(payload),
     });
+  },
+
+  markNotificationRead(notificationId: string): Promise<void> {
+    return apiRequest(`/notifications/${notificationId}/read`, { method: "PATCH" });
+  },
+
+  markAllNotificationsRead(): Promise<void> {
+    return apiRequest("/notifications/mark-all-read", { method: "POST" });
   },
 };

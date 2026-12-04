@@ -360,7 +360,7 @@ export interface BroadcastCampaign {
 
 export type JourneyStatus = "draft" | "active" | "paused" | "archived";
 export type JourneyTriggerType = "manual" | "contact_created" | "tag_added" | "stage_changed" | "message_received";
-export type JourneyStepType = "event" | "wait" | "condition" | "send_message" | "move_stage" | "add_tag" | "assign_user";
+export type JourneyStepType = "event" | "wait" | "wait_for_reply" | "condition" | "send_message" | "move_stage" | "add_tag" | "assign_user" | "ai_agent";
 export type JourneySessionStatus = "running" | "waiting" | "completed" | "cancelled" | "error";
 export type JourneyAudienceType = "all_contacts" | "lead_filter" | "csv" | "manual";
 
@@ -445,6 +445,19 @@ export interface JourneySession {
   logs?: JourneySessionLog[];
 }
 
+export interface AppNotification {
+  id: string;
+  organizationId: string;
+  userId: string;
+  type: string;
+  title: string;
+  body: string;
+  conversationId: string | null;
+  journeyId: string | null;
+  read: boolean;
+  createdAt: string;
+}
+
 export interface TenantStateResponse {
   dbMode: "postgres";
   organizations: Organization[];
@@ -467,11 +480,13 @@ export interface TenantStateResponse {
   quickReplies: QuickReply[];
   broadcastCampaigns: BroadcastCampaign[];
   journeys: Journey[];
+  notifications: AppNotification[];
 }
 
 export interface DashboardSummary {
   canViewFinancials: boolean;
   roleSlug: string;
+  pipelines: Array<{ id: string; name: string; isDefault: boolean }>;
   myMetrics: {
     myAssignedConversationsCount: number;
     myResolvedConversationsCount: number;

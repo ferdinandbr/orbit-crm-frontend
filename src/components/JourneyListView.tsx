@@ -1,10 +1,13 @@
 "use client";
 
 import React, { useState } from "react";
+import { useRouter } from "next/navigation";
 import {
+  AlertTriangle,
   CircleDot,
   Clock,
   Edit3,
+  FileEdit,
   Filter,
   Pause,
   Play,
@@ -20,6 +23,7 @@ import { apiClient } from "@/lib/api-client";
 import type {
   ChannelSession,
   Journey,
+  JourneyAudience,
   JourneyAudienceType,
   JourneyStatus,
   Pipeline,
@@ -84,16 +88,27 @@ export function JourneyListView({
   onRefreshState,
   onNotify,
 }: JourneyListViewProps) {
+  const router = useRouter();
   const [filter, setFilter] = useState<JourneyStatus | "all">("all");
   const [showCreate, setShowCreate] = useState(false);
   const [newName, setNewName] = useState("");
   const [newDescription, setNewDescription] = useState("");
   const [newAudienceType, setNewAudienceType] = useState<JourneyAudienceType>("lead_filter");
-  const [newLeadStatuses, setNewLeadStatuses] = useState<string[]>([]);
+  const [newLeadStatuses, setNewLeadStatuses] = useState<("open" | "won" | "lost")[]>([]);
   const [newPipelineId, setNewPipelineId] = useState("");
   const [creating, setCreating] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<Journey | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const filtered = filter === "all" ? journeys : journeys.filter((j) => j.status === filter);
+
+  const countByStatus = {
+    all: journeys.length,
+    draft: journeys.filter((j) => j.status === "draft").length,
+    active: journeys.filter((j) => j.status === "active").length,
+    paused: journeys.filter((j) => j.status === "paused").length,
+    archived: journeys.filter((j) => j.status === "archived").length,
+  };
 
   function resetCreateForm() {
     setNewName("");
@@ -106,7 +121,7 @@ export function JourneyListView({
   async function handleCreate() {
     if (!newName.trim()) return;
     setCreating(true);
-    const audience: Record<string, unknown> = { type: newAudienceType };
+    const audience: JourneyAudience = { type: newAudienceType };
     if (newAudienceType === "lead_filter") {
       audience.filter = {
         source: "leads",
@@ -115,7 +130,7 @@ export function JourneyListView({
       };
     }
     try {
-      await apiClient("journeys", "POST", { name: newName.trim(), description: newDescription.trim(), audience });
+      await apiClient.createJourney({ name: newName.trim(), description: newDescription.trim(), audience });
       setShowCreate(false);
       resetCreateForm();
       await onRefreshState();
@@ -130,7 +145,7 @@ export function JourneyListView({
   async function handleToggleStatus(journey: Journey) {
     const newStatus: JourneyStatus = journey.status === "active" ? "paused" : "active";
     try {
-      await apiClient(`journeys/${journey.id}`, "PATCH", { status: newStatus });
+      await apiClient.updateJourney(journey.id, { status: newStatus });
       await onRefreshState();
       onNotify(newStatus === "active" ? "Jornada ativada" : "Jornada pausada");
     } catch (err) {
@@ -138,14 +153,18 @@ export function JourneyListView({
     }
   }
 
-  async function handleDelete(journey: Journey) {
-    if (!confirm(`Excluir jornada "${journey.name}"? Esta ação não pode ser desfeita.`)) return;
+  async function handleConfirmDelete() {
+    if (!deleteTarget) return;
+    setDeleting(true);
     try {
-      await apiClient(`journeys/${journey.id}`, "DELETE");
+      await apiClient.deleteJourney(deleteTarget.id);
+      setDeleteTarget(null);
       await onRefreshState();
       onNotify("Jornada excluída");
     } catch (err) {
       onNotify(`Erro: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -171,30 +190,63 @@ export function JourneyListView({
         )}
       </div>
 
-      {/* Filtros */}
-      <div className="flex items-center gap-2 border-b px-6 py-3">
-        {(["all", "active", "draft", "paused", "archived"] as const).map((s) => (
-          <button
-            key={s}
-            onClick={() => setFilter(s)}
-            className={cn(
-              "rounded-full px-3 py-1 text-xs font-medium transition-colors",
-              filter === s ? "bg-green-100 text-green-700" : "bg-slate-50 text-slate-500 hover:bg-slate-100",
-            )}
-          >
-            {s === "all" ? "Todas" : STATUS_LABEL[s]}
-          </button>
-        ))}
+      {/* Tabs */}
+      <div className="flex items-center gap-0 border-b px-6">
+        {(["all", "draft", "active", "paused", "archived"] as const).map((s) => {
+          const count = countByStatus[s];
+          const isActive = filter === s;
+          const label = s === "all" ? "Todas" : STATUS_LABEL[s];
+          return (
+            <button
+              key={s}
+              onClick={() => setFilter(s)}
+              className={cn(
+                "relative flex items-center gap-1.5 px-4 py-3 text-sm font-medium transition-colors",
+                isActive
+                  ? "text-green-700"
+                  : "text-slate-500 hover:text-slate-700",
+              )}
+            >
+              {s === "draft" && <FileEdit className="h-3.5 w-3.5" />}
+              {label}
+              {count > 0 && (
+                <span className={cn(
+                  "rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none",
+                  isActive
+                    ? "bg-green-100 text-green-700"
+                    : s === "draft" && count > 0
+                      ? "bg-amber-100 text-amber-700"
+                      : "bg-slate-100 text-slate-500",
+                )}>
+                  {count}
+                </span>
+              )}
+              {isActive && (
+                <span className="absolute bottom-0 left-2 right-2 h-0.5 rounded-full bg-green-600" />
+              )}
+            </button>
+          );
+        })}
       </div>
 
       {/* Lista */}
       <div className="flex-1 overflow-y-auto p-6">
         {filtered.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-20 text-slate-400">
-            <Route className="mb-4 h-12 w-12" />
-            <p className="text-sm">Nenhuma jornada encontrada</p>
-            {canCreate && (
-              <p className="mt-1 text-xs">Crie sua primeira jornada automatizada</p>
+            {filter === "draft" ? (
+              <>
+                <FileEdit className="mb-4 h-12 w-12" />
+                <p className="text-sm">Nenhum rascunho</p>
+                <p className="mt-1 text-xs">Jornadas criadas são salvas automaticamente como rascunho</p>
+              </>
+            ) : (
+              <>
+                <Route className="mb-4 h-12 w-12" />
+                <p className="text-sm">Nenhuma jornada encontrada</p>
+                {canCreate && (
+                  <p className="mt-1 text-xs">Crie sua primeira jornada automatizada</p>
+                )}
+              </>
             )}
           </div>
         ) : (
@@ -202,7 +254,12 @@ export function JourneyListView({
             {filtered.map((journey) => (
               <div
                 key={journey.id}
-                className="group flex items-center justify-between rounded-xl border border-slate-200 bg-white p-5 shadow-sm hover:shadow-md transition-shadow"
+                className={cn(
+                  "group flex items-center justify-between rounded-xl border p-5 shadow-sm hover:shadow-md transition-shadow",
+                  journey.status === "draft"
+                    ? "border-amber-200 bg-amber-50/30"
+                    : "border-slate-200 bg-white",
+                )}
               >
                 <div className="flex items-center gap-4">
                   <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-green-50">
@@ -238,20 +295,24 @@ export function JourneyListView({
                           {journey.activeSessionsCount} em execução
                         </span>
                       )}
-                      <span className="flex items-center gap-1">
-                        <Clock className="h-3 w-3" />
-                        {new Date(journey.createdAt).toLocaleDateString("pt-BR")}
-                      </span>
+                      {journey.status === "draft" ? (
+                        <span className="flex items-center gap-1 text-amber-500">
+                          <FileEdit className="h-3 w-3" />
+                          Rascunho salvo às {new Date(journey.updatedAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}
+                        </span>
+                      ) : (
+                        <span className="flex items-center gap-1">
+                          <Clock className="h-3 w-3" />
+                          {new Date(journey.createdAt).toLocaleDateString("pt-BR")}
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>
 
                 <div className="flex items-center gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
                   <button
-                    onClick={() => {
-                      // TODO: navegar para editor de jornada
-                      onNotify("Editor de jornada em breve");
-                    }}
+                    onClick={() => router.push(`/campanhas/${journey.id}`)}
                     className="rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
                     title="Editar jornada"
                   >
@@ -272,7 +333,7 @@ export function JourneyListView({
                   )}
                   {canDelete && (
                     <button
-                      onClick={() => handleDelete(journey)}
+                      onClick={() => setDeleteTarget(journey)}
                       className="rounded-lg p-2 text-slate-400 hover:bg-red-50 hover:text-red-500"
                       title="Excluir"
                     >
@@ -353,18 +414,19 @@ export function JourneyListView({
                   <div>
                     <label className="block text-[11px] font-medium text-slate-500 mb-1">Status do lead</label>
                     <div className="flex gap-2">
-                      {[
-                        { value: "open", label: "Em processo" },
-                        { value: "won", label: "Fechados (ganhos)" },
-                        { value: "lost", label: "Perdidos" },
-                      ].map((s) => (
+                      {([
+                        { value: "open" as const, label: "Em processo" },
+                        { value: "won" as const, label: "Fechados (ganhos)" },
+                        { value: "lost" as const, label: "Perdidos" },
+                      ]).map((s) => (
                         <label key={s.value} className="flex items-center gap-1.5 text-xs text-slate-600">
                           <input
                             type="checkbox"
                             checked={newLeadStatuses.includes(s.value)}
                             onChange={(e) => {
+                              const val = s.value;
                               setNewLeadStatuses((prev) =>
-                                e.target.checked ? [...prev, s.value] : prev.filter((v) => v !== s.value),
+                                e.target.checked ? [...prev, val] : prev.filter((v) => v !== val),
                               );
                             }}
                             className="rounded border-slate-300"
@@ -419,6 +481,50 @@ export function JourneyListView({
                 className="rounded-lg bg-green-600 px-4 py-2 text-sm font-medium text-white hover:bg-green-700 disabled:opacity-50"
               >
                 {creating ? "Criando..." : "Criar Jornada"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal confirmar exclusão */}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
+          <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-2xl">
+            <div className="flex items-center gap-3 mb-4">
+              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-red-100">
+                <AlertTriangle className="h-5 w-5 text-red-600" />
+              </div>
+              <div>
+                <h2 className="text-base font-semibold text-slate-800">Excluir jornada</h2>
+                <p className="text-xs text-slate-500">Esta ação não pode ser desfeita</p>
+              </div>
+            </div>
+            <p className="text-sm text-slate-600 mb-1">
+              Tem certeza que deseja excluir a jornada <strong>&quot;{deleteTarget.name}&quot;</strong>?
+            </p>
+            {deleteTarget.activeSessionsCount != null && deleteTarget.activeSessionsCount > 0 && (
+              <div className="flex items-center gap-2 rounded-lg bg-amber-50 border border-amber-200 p-3 mt-3">
+                <AlertTriangle className="h-4 w-4 text-amber-500 shrink-0" />
+                <p className="text-xs text-amber-700">
+                  Esta jornada possui <strong>{deleteTarget.activeSessionsCount} sessão(ões) ativa(s)</strong> que serão interrompidas.
+                </p>
+              </div>
+            )}
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                onClick={() => setDeleteTarget(null)}
+                disabled={deleting}
+                className="rounded-lg px-4 py-2 text-sm text-slate-600 hover:bg-slate-100"
+              >
+                Cancelar
+              </button>
+              <button
+                onClick={handleConfirmDelete}
+                disabled={deleting}
+                className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-50"
+              >
+                {deleting ? "Excluindo..." : "Excluir jornada"}
               </button>
             </div>
           </div>

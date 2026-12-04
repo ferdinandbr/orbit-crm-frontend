@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   Bell,
+  CheckCheck,
   ChevronDown,
   Kanban,
   LayoutDashboard,
@@ -14,6 +15,7 @@ import {
 } from "lucide-react";
 import { NAV_ITEMS, type NavKey } from "@/lib/nav";
 import { cn, getInitials } from "@/lib/utils";
+import { apiClient } from "@/lib/api-client";
 import { useWorkspace } from "./WorkspaceContext";
 
 interface Result {
@@ -34,6 +36,7 @@ export function TopNavbar() {
     unreadTotal,
     navigateTo,
     openConversation,
+    loadState,
     logout,
   } = useWorkspace();
 
@@ -172,6 +175,9 @@ export function TopNavbar() {
     [state.conversations],
   );
 
+  const appNotifs = state.notifications ?? [];
+  const notifBadge = appNotifs.length + unreadTotal;
+
   return (
     <header className="relative z-30 flex h-16 shrink-0 items-center gap-3 border-b border-slate-200 bg-white px-4">
       {/* Busca (abre o command palette) */}
@@ -200,9 +206,9 @@ export function TopNavbar() {
             title="Notificações"
           >
             <Bell className="h-5 w-5" />
-            {unreadTotal > 0 && (
+            {notifBadge > 0 && (
               <span className="absolute right-1 top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#16A34A] px-1 text-[10px] font-bold text-white">
-                {unreadTotal > 99 ? "99+" : unreadTotal}
+                {notifBadge > 99 ? "99+" : notifBadge}
               </span>
             )}
           </button>
@@ -215,13 +221,48 @@ export function TopNavbar() {
                 className="fixed inset-0 z-40 cursor-default"
               />
               <div className="absolute right-0 top-11 z-50 w-80 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
-                <div className="border-b border-slate-100 px-4 py-2.5 text-xs font-bold text-slate-700">
-                  Notificações {unreadTotal > 0 && `(${unreadTotal} não lidas)`}
+                <div className="flex items-center justify-between border-b border-slate-100 px-4 py-2.5">
+                  <span className="text-xs font-bold text-slate-700">
+                    Notificações {notifBadge > 0 && `(${notifBadge})`}
+                  </span>
+                  {appNotifs.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await apiClient.markAllNotificationsRead();
+                        await loadState();
+                      }}
+                      className="flex items-center gap-1 text-[10px] font-medium text-green-600 hover:text-green-700"
+                    >
+                      <CheckCheck className="h-3 w-3" /> Marcar lido
+                    </button>
+                  )}
                 </div>
                 <div className="max-h-80 overflow-y-auto">
-                  {unreadConvs.length === 0 && (
-                    <p className="px-4 py-6 text-center text-xs text-slate-400">Tudo em dia por aqui 🎉</p>
+                  {appNotifs.length === 0 && unreadConvs.length === 0 && (
+                    <p className="px-4 py-6 text-center text-xs text-slate-400">Tudo em dia por aqui</p>
                   )}
+                  {appNotifs.map((n) => (
+                    <button
+                      key={n.id}
+                      type="button"
+                      onClick={async () => {
+                        await apiClient.markNotificationRead(n.id);
+                        if (n.conversationId) openConversation(n.conversationId);
+                        setNotifOpen(false);
+                        await loadState();
+                      }}
+                      className="flex w-full items-start gap-2.5 px-4 py-2.5 text-left hover:bg-slate-50 border-l-2 border-green-500"
+                    >
+                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-green-100 text-green-600">
+                        <Bell className="h-3.5 w-3.5" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <span className="text-xs font-bold text-slate-900">{n.title}</span>
+                        <p className="truncate text-[11px] text-slate-500">{n.body}</p>
+                      </div>
+                    </button>
+                  ))}
                   {unreadConvs.map((c) => (
                     <button
                       key={c.id}
