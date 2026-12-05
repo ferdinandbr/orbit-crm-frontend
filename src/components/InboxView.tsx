@@ -946,6 +946,25 @@ export function InboxView({
                       <p className="whitespace-pre-wrap text-sm leading-relaxed">{msg.body}</p>
                     )}
 
+                    {msg.metadata?.interaction && (
+                      <p className="mt-1 text-[10px] font-semibold uppercase tracking-wide text-sky-700">
+                        {msg.metadata.interaction.kind === "list_reply" ? "Selecionou na lista" : "Clicou no botão"}
+                      </p>
+                    )}
+
+                    {msg.metadata?.interactive && msg.metadata.interactive.options.length > 0 && (
+                      <div className="mt-2 space-y-1">
+                        {msg.metadata.interactive.options.map((o) => (
+                          <div
+                            key={o.id}
+                            className="rounded-lg bg-white/80 py-1 text-center text-xs font-medium text-sky-700"
+                          >
+                            {o.title}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
                     {msg.metadata?.aiTrace && (
                       <div className="mt-2 rounded-lg bg-white/75 px-2.5 py-1.5 text-[10px] text-slate-600">
                         <span className="font-semibold text-violet-700">

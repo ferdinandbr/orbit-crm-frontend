@@ -31,7 +31,7 @@ interface DashboardViewProps {
   canCreateLead?: boolean;
   canSendBroadcast?: boolean;
   canEditChannels?: boolean;
-  onNavigate: (tab: "inbox" | "kanban" | "journeys" | "ai" | "settings") => void;
+  onNavigate: (tab: "inbox" | "kanban" | "automations" | "ai" | "settings") => void;
   onOpenConversation: (convId: string) => void;
 }
 
@@ -273,7 +273,7 @@ export function DashboardView({
             {canSendBroadcast ? (
               <button
                 type="button"
-                onClick={() => onNavigate("journeys")}
+                onClick={() => onNavigate("automations")}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-[#16A34A] px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-[#15803D]"
               >
                 <Megaphone className="h-3.5 w-3.5" /> Novo Disparo

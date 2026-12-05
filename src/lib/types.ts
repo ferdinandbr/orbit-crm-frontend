@@ -9,7 +9,7 @@ export type TemplateCategory = "UTILITY" | "MARKETING" | "AUTHENTICATION";
 export type ConversationStatus = "new_request" | "open" | "resolved";
 export type AssigneeKind = "user" | "ai" | null;
 export type MessageDirection = "inbound" | "outbound" | "internal_note" | "system";
-export type MessageType = "text" | "template" | "invoice" | "location" | "audio";
+export type MessageType = "text" | "template" | "interactive" | "invoice" | "location" | "audio";
 export type DeliveryStatus = "sent" | "delivered" | "read" | "failed";
 export type AssignmentReason = "claim" | "transfer" | "release" | "routing" | "handoff";
 
@@ -106,6 +106,32 @@ export interface MetaTemplate {
   footerText?: string;
   metaTemplateId?: string;
   variablesCount: number;
+  buttons?: MetaTemplateButton[];
+}
+
+export interface MetaTemplateButton {
+  type: "QUICK_REPLY" | "URL" | "PHONE_NUMBER" | "COPY_CODE" | "OTHER";
+  text: string;
+}
+
+/** Clique de botão / seleção de lista recebido do WhatsApp (Meta). */
+export interface MessageInteraction {
+  kind: "template_button" | "button_reply" | "list_reply";
+  /** id do botão interativo / da linha da lista, ou payload do botão de template. */
+  id?: string;
+  text: string;
+  /** wamid da mensagem original em que o botão foi clicado. */
+  contextExternalId?: string;
+}
+
+/** Botões / lista enviados numa mensagem interativa (Meta). */
+export interface InteractivePayload {
+  mode: "buttons" | "list";
+  headerText?: string;
+  footerText?: string;
+  /** Texto do botão que abre a lista (modo list). */
+  listButtonText?: string;
+  options: Array<{ id: string; title: string; description?: string }>;
 }
 
 export interface ChannelCapabilities {
@@ -210,6 +236,10 @@ export interface Message {
     transcriptionStatus?: "processing" | "done" | "error" | "skipped";
     transcriptionError?: string;
     audioUrl?: string;
+    /** Inbound: clique de botão / seleção de lista. */
+    interaction?: MessageInteraction;
+    /** Outbound: botões/lista de uma mensagem interativa. */
+    interactive?: InteractivePayload;
   };
 }
 
@@ -356,72 +386,149 @@ export interface BroadcastCampaign {
   createdAtLabel: string;
 }
 
-// ─── JORNADAS ──────────────────────────────────────────
+// ─── AUTOMAÇÕES ──────────────────────────────────────────
 
-export type JourneyStatus = "draft" | "active" | "paused" | "archived";
-export type JourneyTriggerType = "manual" | "contact_created" | "tag_added" | "stage_changed" | "message_received";
-export type JourneyStepType = "event" | "wait" | "wait_for_reply" | "condition" | "send_message" | "move_stage" | "add_tag" | "assign_user" | "ai_agent";
-export type JourneySessionStatus = "running" | "waiting" | "completed" | "cancelled" | "error";
-export type JourneyAudienceType = "all_contacts" | "lead_filter" | "csv" | "manual";
+export type AutomationStatus = "draft" | "active" | "paused" | "archived";
+export type AutomationTriggerType =
+  | "manual"
+  | "contact_created"
+  | "tag_added"
+  | "stage_changed"
+  | "lead_created"
+  | "message_received";
+export type AutomationStepType =
+  | "event"
+  | "wait"
+  | "wait_for_reply"
+  | "condition"
+  | "send_message"
+  | "send_buttons"
+  | "move_stage"
+  | "add_tag"
+  | "assign_user"
+  | "ai_agent"
+  // Etapa 2
+  | "ab_split"
+  | "wait_until"
+  | "remove_tag"
+  | "update_contact"
+  | "create_deal"
+  | "set_lead_status"
+  | "close_conversation"
+  | "set_ai"
+  | "internal_note"
+  | "notify_user"
+  | "http_request"
+  | "start_automation"
+  | "end";
+export type AutomationSessionStatus = "running" | "waiting" | "completed" | "cancelled" | "error";
+/** Audiência interna: todos os contatos ou contatos que atendem aos filtros. */
+export type AutomationAudienceType = "all_contacts" | "filter";
 
-export interface JourneyAudienceFilter {
-  source: "contacts" | "leads";
-  leadStatus?: ("open" | "won" | "lost")[];
+/**
+ * Filtros da audiência. Dentro de cada filtro, os valores escolhidos são
+ * alternativos (OU); filtros diferentes se somam (E). Contatos bloqueados
+ * (opt-out) nunca entram.
+ */
+export interface AutomationAudienceFilter {
+  /** Negócio do contato em um destes funis. */
   pipelineIds?: string[];
+  /** Negócio do contato em uma destas etapas. */
   stageIds?: string[];
+  /** Status do negócio. */
+  leadStatus?: ("open" | "won" | "lost")[];
+  /** Responsável pelo negócio. */
+  ownerUserIds?: string[];
+  /** Tags (do contato ou de alguma conversa dele). */
   tags?: string[];
+  /** "any" = tem alguma das tags; "all" = tem todas. */
+  tagsMatch?: "any" | "all";
+  /** Não tem nenhuma destas tags. */
+  excludeTags?: string[];
+  /** Tem conversa em um destes canais. */
+  channelIds?: string[];
 }
 
-export interface JourneyAudienceRecipient {
-  name: string;
-  phone: string;
-  contactId?: string;
-}
-
-export interface JourneyAudience {
-  type: JourneyAudienceType;
-  filter?: JourneyAudienceFilter;
-  recipients?: JourneyAudienceRecipient[];
+export interface AutomationAudience {
+  type: AutomationAudienceType;
+  filter?: AutomationAudienceFilter;
   estimatedCount?: number;
 }
 
-export interface JourneyStepBranch {
+/**
+ * Configuração do gatilho (`triggerConfig`). Listas vazias = qualquer valor.
+ *  - manual            ao ativar, entra quem está na audiência (uma vez por contato)
+ *  - contact_created   channelIds
+ *  - tag_added         tags
+ *  - stage_changed     pipelineIds, stageIds
+ *  - lead_created      pipelineIds, stageIds
+ *  - message_received  channelIds, keywords, matchType, onlyNewConversation
+ */
+export interface AutomationTriggerConfig {
+  channelIds?: string[];
+  tags?: string[];
+  pipelineIds?: string[];
+  stageIds?: string[];
+  keywords?: string;
+  matchType?: "contains" | "exact";
+  onlyNewConversation?: boolean;
+  /** "after_finish" (padrão): pode entrar de novo depois de terminar; "never": uma vez por contato. */
+  reentry?: "after_finish" | "never";
+}
+
+/**
+ * Saída nomeada de um passo. `handle` identifica a saída no editor e no executor:
+ *  - "yes" | "no"                 condição / agente IA
+ *  - "next" | "failed"            enviar mensagem (sem aguardar interação)
+ *  - "btn:<id>"                   clique em botão (template ou interativo)
+ *  - "replied"                    respondeu com texto livre
+ *  - "read_no_reply"              leu e não interagiu (ao fim do tempo limite)
+ *  - "delivered_not_read"         entregue e não lida (ao fim do tempo limite)
+ *  - "not_delivered"              não entregue (ao fim do tempo limite)
+ *  - "no_interaction"             sem interação (qualquer resultado acima não ligado)
+ *  - "route:<id>"                 aguardar resposta: grupo de palavras-chave
+ *  - "any" | "no_reply"           aguardar resposta: outra resposta / sem resposta
+ *  - "rule:<id>" | "else"         condição (switch): regra que casou / caso contrário
+ *  - "variant:<id>"               teste A/B
+ *  - "success"                    webhook HTTP com resposta 2xx (falha usa "failed")
+ */
+export interface AutomationStepBranch {
+  handle: string;
   label: string;
-  condition: Record<string, unknown>;
   nextStepId: string | null;
 }
 
-export interface JourneyStep {
+export interface AutomationStep {
   id: string;
-  journeyId: string;
-  type: JourneyStepType;
+  automationId: string;
+  type: AutomationStepType;
   label: string;
   position: number;
   positionX: number;
   positionY: number;
   config: Record<string, unknown>;
   nextStepId: string | null;
-  branches: JourneyStepBranch[];
+  branches: AutomationStepBranch[];
 }
 
-export interface Journey {
+export interface Automation {
   id: string;
   organizationId: string;
   name: string;
   description: string;
-  status: JourneyStatus;
-  triggerType: JourneyTriggerType;
-  triggerConfig: Record<string, unknown>;
-  audience: JourneyAudience;
+  status: AutomationStatus;
+  triggerType: AutomationTriggerType;
+  triggerConfig: AutomationTriggerConfig;
+  audience: AutomationAudience;
   channelSessionId: string | null;
-  steps: JourneyStep[];
+  steps: AutomationStep[];
   sessionsCount?: number;
   activeSessionsCount?: number;
   createdAt: string;
   updatedAt: string;
 }
 
-export interface JourneySessionLog {
+export interface AutomationSessionLog {
   id: string;
   stepId: string | null;
   stepType: string;
@@ -430,19 +537,19 @@ export interface JourneySessionLog {
   createdAt: string;
 }
 
-export interface JourneySession {
+export interface AutomationSession {
   id: string;
-  journeyId: string;
+  automationId: string;
   contactId: string;
   conversationId: string | null;
   currentStepId: string | null;
-  status: JourneySessionStatus;
+  status: AutomationSessionStatus;
   context: Record<string, unknown>;
   waitUntil: string | null;
   error: string | null;
   startedAt: string;
   completedAt: string | null;
-  logs?: JourneySessionLog[];
+  logs?: AutomationSessionLog[];
 }
 
 export interface AppNotification {
@@ -453,9 +560,38 @@ export interface AppNotification {
   title: string;
   body: string;
   conversationId: string | null;
-  journeyId: string | null;
+  automationId: string | null;
   read: boolean;
   createdAt: string;
+}
+
+/** Linha do painel de sessões. */
+export interface AutomationSessionListItem {
+  id: string;
+  automationId: string;
+  contactId: string;
+  contactName: string;
+  contactPhone: string;
+  conversationId: string | null;
+  currentStepId: string | null;
+  status: AutomationSessionStatus;
+  /** Gatilho que colocou o contato no fluxo (manual, tag_added, ...). */
+  trigger: string | null;
+  waitUntil: string | null;
+  error: string | null;
+  startedAt: string;
+  completedAt: string | null;
+  lastActivityAt: string;
+}
+
+export interface AutomationSessionsPage {
+  items: AutomationSessionListItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  counts: Record<AutomationSessionStatus, number>;
+  /** Contatos ativos (em execução/aguardando) por etapa. */
+  stepCounts: Record<string, number>;
 }
 
 export interface TenantStateResponse {
@@ -479,7 +615,7 @@ export interface TenantStateResponse {
   knowledgeSources: KnowledgeSource[];
   quickReplies: QuickReply[];
   broadcastCampaigns: BroadcastCampaign[];
-  journeys: Journey[];
+  automations: Automation[];
   notifications: AppNotification[];
 }
 

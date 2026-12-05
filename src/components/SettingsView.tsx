@@ -161,6 +161,8 @@ export function SettingsView({
   const [tplHeader, setTplHeader] = useState("");
   const [tplBody, setTplBody] = useState("");
   const [tplFooter, setTplFooter] = useState("");
+  /** Botões de resposta rápida, separados por vírgula (até 10, 25 caracteres cada). */
+  const [tplQuickReplies, setTplQuickReplies] = useState("");
   const [tplSubmitToMeta, setTplSubmitToMeta] = useState(true);
   const [tplCreating, setTplCreating] = useState(false);
 
@@ -384,6 +386,14 @@ export function SettingsView({
     setTplCreating(true);
     try {
       const varCount = (tplBody.match(/\{\{\d+\}\}/g) ?? []).length;
+      const quickReplies = tplQuickReplies
+        .split(",")
+        .map((t) => t.trim())
+        .filter(Boolean);
+      if (quickReplies.length > 10 || quickReplies.some((t) => t.length > 25)) {
+        onNotify("Botões de resposta rápida: no máximo 10, com até 25 caracteres cada.");
+        return;
+      }
       const created = await apiClient.addMetaTemplate({
         channelSessionId: metaChannel.id,
         name: tplName.toLowerCase().replace(/[^a-z0-9_]+/g, "_"),
@@ -394,9 +404,11 @@ export function SettingsView({
         bodyText: tplBody.trim(),
         footerText: tplFooter.trim() || undefined,
         variablesCount: varCount,
+        quickReplies,
         submitToMeta: tplSubmitToMeta,
       });
       setTplName("");
+      setTplQuickReplies("");
       setTplHeader("");
       setTplBody("");
       setTplFooter("");
@@ -1333,6 +1345,14 @@ export function SettingsView({
                             className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
                           />
 
+                          <input
+                            type="text"
+                            value={tplQuickReplies}
+                            onChange={(e) => setTplQuickReplies(e.target.value)}
+                            placeholder="Botões de resposta rápida, separados por vírgula (ex.: Quero saber mais, Não tenho interesse)"
+                            className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                          />
+
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <input
                               type="text"
@@ -1374,6 +1394,14 @@ export function SettingsView({
                             {tplFooter && <div className="mt-1.5 text-[10px] text-slate-400">{tplFooter}</div>}
                             <div className="mt-1 text-right text-[9px] text-slate-400">Agora</div>
                           </div>
+                          {tplQuickReplies.split(",").map((t) => t.trim()).filter(Boolean).map((t, i) => (
+                            <div
+                              key={i}
+                              className="mt-1 rounded-xl bg-white py-1.5 text-center text-xs font-medium text-sky-600 shadow-sm"
+                            >
+                              {t}
+                            </div>
+                          ))}
                         </div>
                       </form>
                     )}

@@ -9,10 +9,14 @@ import type {
   DashboardSummary,
   EvolutionAntiBanConfig,
   EvolutionSecretTtl,
-  Journey,
-  JourneyAudience,
-  JourneyStatus,
-  JourneyStep,
+  Automation,
+  AutomationAudience,
+  AutomationStatus,
+  AutomationSession,
+  AutomationSessionsPage,
+  AutomationStep,
+  AutomationTriggerConfig,
+  AutomationTriggerType,
   KnowledgeSource,
   Lead,
   LeadTask,
@@ -492,7 +496,7 @@ export const apiClient = {
   },
 
   addMetaTemplate(
-    payload: Omit<MetaTemplate, "id" | "organizationId"> & { submitToMeta?: boolean },
+    payload: Omit<MetaTemplate, "id" | "organizationId"> & { submitToMeta?: boolean; quickReplies?: string[] },
   ): Promise<MetaTemplate & { metaSyncStatus?: string }> {
     return apiRequest<MetaTemplate & { metaSyncStatus?: string }>("/meta-templates", {
       method: "POST",
@@ -542,55 +546,78 @@ export const apiClient = {
     return apiRequest(`/broadcasts/${id}`, { method: "DELETE" });
   },
 
-  createJourney(payload: {
+  createAutomation(payload: {
     name: string;
     description?: string;
-    audience?: JourneyAudience;
-    triggerType?: string;
+    audience?: AutomationAudience;
+    triggerType?: AutomationTriggerType;
+    triggerConfig?: AutomationTriggerConfig;
     channelSessionId?: string;
-  }): Promise<Journey> {
-    return apiRequest<Journey>("/journeys", {
+  }): Promise<Automation> {
+    return apiRequest<Automation>("/automations", {
       method: "POST",
       body: JSON.stringify(payload),
     });
   },
 
-  updateJourney(
-    journeyId: string,
+  updateAutomation(
+    automationId: string,
     patch: {
       name?: string;
       description?: string;
-      status?: JourneyStatus;
-      triggerType?: string;
-      triggerConfig?: Record<string, unknown>;
-      audience?: JourneyAudience;
+      status?: AutomationStatus;
+      triggerType?: AutomationTriggerType;
+      triggerConfig?: AutomationTriggerConfig;
+      audience?: AutomationAudience;
       channelSessionId?: string | null;
     },
-  ): Promise<void> {
-    return apiRequest(`/journeys/${journeyId}`, {
+  ): Promise<{ enrolled?: number; warning?: string } | undefined> {
+    return apiRequest(`/automations/${automationId}`, {
       method: "PATCH",
       body: JSON.stringify(patch),
     });
   },
 
-  deleteJourney(journeyId: string): Promise<void> {
-    return apiRequest(`/journeys/${journeyId}`, { method: "DELETE" });
+  deleteAutomation(automationId: string): Promise<void> {
+    return apiRequest(`/automations/${automationId}`, { method: "DELETE" });
   },
 
-  saveJourneySteps(
-    journeyId: string,
-    steps: Array<Partial<JourneyStep> & { type: string }>,
-  ): Promise<JourneyStep[]> {
-    return apiRequest<JourneyStep[]>(`/journeys/${journeyId}/steps`, {
+  saveAutomationSteps(
+    automationId: string,
+    steps: Array<Partial<AutomationStep> & { type: string }>,
+  ): Promise<AutomationStep[]> {
+    return apiRequest<AutomationStep[]>(`/automations/${automationId}/steps`, {
       method: "PUT",
       body: JSON.stringify({ steps }),
     });
   },
 
-  resolveJourneyAudience(
-    audience: JourneyAudience,
+  listAutomationSessions(
+    automationId: string,
+    params: { status?: string; stepId?: string; q?: string; page?: number; pageSize?: number } = {},
+  ): Promise<AutomationSessionsPage> {
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== "") qs.set(k, String(v));
+    const suffix = qs.toString() ? `?${qs}` : "";
+    return apiRequest<AutomationSessionsPage>(`/automations/${automationId}/sessions${suffix}`);
+  },
+
+  getAutomationSession(automationId: string, sessionId: string): Promise<AutomationSession> {
+    return apiRequest<AutomationSession>(`/automations/${automationId}/sessions/${sessionId}`);
+  },
+
+  actOnAutomationSession(automationId: string, sessionId: string, action: "cancel" | "retry"): Promise<{ count: number }> {
+    return apiRequest<{ count: number }>(`/automations/${automationId}/sessions/${sessionId}/${action}`, { method: "POST" });
+  },
+
+  cancelAllAutomationSessions(automationId: string): Promise<{ count: number }> {
+    return apiRequest<{ count: number }>(`/automations/${automationId}/sessions/cancel-all`, { method: "POST" });
+  },
+
+  resolveAutomationAudience(
+    audience: AutomationAudience,
   ): Promise<{ estimatedCount: number; sample: Array<{ name: string; phone: string }> }> {
-    return apiRequest("/journeys/resolve-audience", {
+    return apiRequest("/automations/resolve-audience", {
       method: "POST",
       body: JSON.stringify({ audience }),
     });
