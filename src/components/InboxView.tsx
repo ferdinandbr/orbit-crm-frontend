@@ -28,6 +28,7 @@ import {
   Zap,
 } from "lucide-react";
 import { AudioBubblePlayer } from "@/components/AudioBubblePlayer";
+import { FinalMoveConfirmModal, LostReasonModal } from "@/components/KanbanModals";
 import { apiClient } from "@/lib/api-client";
 import { getChannelCapabilities } from "@/lib/channel-capabilities";
 import type {
@@ -91,6 +92,8 @@ function ContactAvatar({
 
 interface InboxViewProps {
   vocabularyLead: string;
+  /** Rótulo de "perdido" da organização (ex.: "Perdido"). */
+  vocabularyLost?: string;
   currentUser: TeamMember;
   members: TeamMember[];
   channels: ChannelSession[];
@@ -120,6 +123,7 @@ interface InboxViewProps {
 
 export function InboxView({
   vocabularyLead,
+  vocabularyLost = "Perdido",
   currentUser,
   members,
   channels,
@@ -147,6 +151,46 @@ export function InboxView({
   onNotify,
 }: InboxViewProps) {
   const [searchQuery, setSearchQuery] = useState("");
+  // Mudança de etapa pelo painel do negócio: mesmas regras do Kanban
+  // (confirmação para finalizar, motivo obrigatório na perda).
+  const [pendingStageMove, setPendingStageMove] = useState<{
+    lead: Lead;
+    target: Stage;
+    step: "finalize" | "reason";
+  } | null>(null);
+  const [movingStage, setMovingStage] = useState(false);
+
+  const moveActiveLead = async (lead: Lead, target: Stage, lostReason?: string) => {
+    setMovingStage(true);
+    try {
+      await apiClient.moveLeadStage(lead.id, target.id, currentUser.name, lostReason);
+      setPendingStageMove(null);
+      await onRefreshState();
+      onNotify(target.isFinal ? "Negócio finalizado." : "Etapa do funil atualizada.");
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "Erro ao mover o negócio.");
+    } finally {
+      setMovingStage(false);
+    }
+  };
+
+  const continueStageMove = (lead: Lead, target: Stage) => {
+    if (target.isLost && target.requireLostReason) {
+      setPendingStageMove({ lead, target, step: "reason" });
+      return;
+    }
+    void moveActiveLead(lead, target);
+  };
+
+  const requestStageMove = (lead: Lead, targetStageId: string) => {
+    const target = stages.find((st) => st.id === targetStageId);
+    if (!target || target.id === lead.stageId) return;
+    if (target.isFinal) {
+      setPendingStageMove({ lead, target, step: "finalize" });
+      return;
+    }
+    continueStageMove(lead, target);
+  };
   const [statusFilter, setStatusFilter] = useState<"all" | "new_request" | "open" | "ai" | "resolved">("all");
   const [channelFilter, setChannelFilter] = useState<"all" | "evolution" | "meta_cloud">("all");
   const [composerMode, setComposerMode] = useState<"whatsapp" | "internal_note">("whatsapp");
@@ -244,8 +288,12 @@ export function InboxView({
   );
 
   const activeLead = useMemo(
-    () => leads.find((l) => l.conversationId === activeConv?.id) ?? null,
-    [leads, activeConv],
+    // Card da conversa: o mais recente que não está finalizado (finalizados ficam intactos).
+    () =>
+      leads.find(
+        (l) => l.conversationId === activeConv?.id && !stages.find((st) => st.id === l.stageId)?.isFinal,
+      ) ?? null,
+    [leads, stages, activeConv],
   );
 
   const activeEvents = useMemo(
@@ -1308,11 +1356,7 @@ export function InboxView({
               <select
                 disabled={!canMoveLeads}
                 value={activeLead.stageId}
-                onChange={async (e) => {
-                  await apiClient.moveLeadStage(activeLead.id, e.target.value, currentUser.name);
-                  await onRefreshState();
-                  onNotify("Etapa do funil atualizada.");
-                }}
+                onChange={(e) => requestStageMove(activeLead, e.target.value)}
                 className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 focus:border-emerald-500 focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
               >
                 {stages
@@ -1909,6 +1953,25 @@ export function InboxView({
             </div>
           </form>
         </div>
+      )}
+      {pendingStageMove?.step === "finalize" && (
+        <FinalMoveConfirmModal
+          lead={pendingStageMove.lead}
+          mode="finalize"
+          targetStageName={pendingStageMove.target.name}
+          busy={movingStage}
+          onCancel={() => setPendingStageMove(null)}
+          onConfirm={() => continueStageMove(pendingStageMove.lead, pendingStageMove.target)}
+        />
+      )}
+      {pendingStageMove?.step === "reason" && (
+        <LostReasonModal
+          stage={pendingStageMove.target}
+          lostLabel={vocabularyLost}
+          busy={movingStage}
+          onCancel={() => setPendingStageMove(null)}
+          onConfirm={(reason) => void moveActiveLead(pendingStageMove.lead, pendingStageMove.target, reason)}
+        />
       )}
     </div>
   );

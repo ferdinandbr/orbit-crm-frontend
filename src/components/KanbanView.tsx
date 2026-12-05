@@ -5,16 +5,27 @@ import {
   AlertTriangle,
   Bot,
   CheckSquare,
+  ChevronLeft,
+  ChevronRight,
+  Lock,
   MessageCircle,
+  Pencil,
   Plus,
   Search,
   Trash2,
   UserCheck,
   X,
 } from "lucide-react";
-import { apiClient } from "@/lib/api-client";
+import { apiClient, type StageInput } from "@/lib/api-client";
 import type { AiAgentConfig, Lead, Organization, Pipeline, Stage, TeamMember } from "@/lib/types";
 import { cn, formatCurrencyBRL } from "@/lib/utils";
+import {
+  FinalMoveConfirmModal,
+  LostReasonModal,
+  RenamePipelineModal,
+  STAGE_REQUIRED_FIELDS,
+  StageFormModal,
+} from "./KanbanModals";
 
 interface KanbanViewProps {
   organization: Organization;
@@ -28,6 +39,10 @@ interface KanbanViewProps {
   canMoveLeads?: boolean;
   canDeleteLeads?: boolean;
   canManagePipelines?: boolean;
+  /** Pode retirar cards da etapa de finalização (registrado na auditoria). */
+  canUnfinalizeLeads?: boolean;
+  /** Pode excluir negócios finalizados (registrado na auditoria). */
+  canDeleteFinalizedLeads?: boolean;
   canViewInbox?: boolean;
   onRefreshState: () => Promise<void>;
   onOpenConversation: (conversationId: string) => void;
@@ -46,6 +61,8 @@ export function KanbanView({
   canMoveLeads = true,
   canDeleteLeads = true,
   canManagePipelines = true,
+  canUnfinalizeLeads = false,
+  canDeleteFinalizedLeads = false,
   canViewInbox = true,
   onRefreshState,
   onOpenConversation,
@@ -69,13 +86,17 @@ export function KanbanView({
   const [showNewPipelineModal, setShowNewPipelineModal] = useState(false);
   const [newPipelineName, setNewPipelineName] = useState("");
 
-  const [showNewStageModal, setShowNewStageModal] = useState(false);
-  const [newStageName, setNewStageName] = useState("");
-  const [newStageProb, setNewStageProb] = useState(50);
-  const [newStageReqHuman, setNewStageReqHuman] = useState(false);
+  /** Modal de etapa: `{}` = criar; `{ stage }` = editar. */
+  const [stageModal, setStageModal] = useState<{ stage?: Stage } | null>(null);
+  const [renamingPipeline, setRenamingPipeline] = useState(false);
 
-  const [losePrompt, setLosePrompt] = useState<{ leadId: string; stageId: string } | null>(null);
-  const [loseReason, setLoseReason] = useState("Preço / Orçamento");
+  /** Movimento aguardando confirmação (finalização) e/ou motivo da perda. */
+  const [pendingMove, setPendingMove] = useState<{
+    lead: Lead;
+    target: Stage;
+    step: "finalize" | "unfinalize" | "reason";
+  } | null>(null);
+  const [moving, setMoving] = useState(false);
 
   const activePipeline = useMemo(
     () => pipelines.find((p) => p.id === selectedPipelineId) ?? pipelines[0],
@@ -107,20 +128,92 @@ export function KanbanView({
     });
   }, [leads, activePipeline, ownerFilter, search]);
 
-  const totalPipelineCents = useMemo(
-    () => filteredLeads.reduce((acc, l) => acc + l.valueCents, 0),
-    [filteredLeads],
-  );
+  // Valor em aberto (igual à dashboard): fora finalizados e perdidos.
+  const totalPipelineCents = useMemo(() => {
+    const closed = new Set(stages.filter((st) => st.isFinal || st.isLost).map((st) => st.id));
+    return filteredLeads.filter((l) => !closed.has(l.stageId)).reduce((acc, l) => acc + l.valueCents, 0);
+  }, [filteredLeads, stages]);
 
-  const handleAttemptMove = async (leadId: string, targetStageId: string) => {
-    const targetStage = pipelineStages.find((s) => s.id === targetStageId);
-    if (targetStage?.isLost) {
-      setLosePrompt({ leadId, stageId: targetStageId });
+  const leadCountByStage = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const l of leads) map.set(l.stageId, (map.get(l.stageId) ?? 0) + 1);
+    return map;
+  }, [leads]);
+
+  const doMove = async (lead: Lead, target: Stage, lostReason?: string) => {
+    setMoving(true);
+    try {
+      await apiClient.moveLeadStage(lead.id, target.id, currentUser.name, lostReason);
+      setPendingMove(null);
+      await onRefreshState();
+      onNotify(
+        target.isFinal
+          ? "Negócio finalizado."
+          : stages.find((st) => st.id === lead.stageId)?.isFinal
+            ? "Negócio retirado da finalização (registrado na auditoria)."
+            : "Negócio movido no funil.",
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "Erro ao mover o negócio.");
+    } finally {
+      setMoving(false);
+    }
+  };
+
+  /** Segue para o próximo passo do movimento (motivo da perda) ou move. */
+  const continueMove = (lead: Lead, target: Stage) => {
+    if (target.isLost && target.requireLostReason) {
+      setPendingMove({ lead, target, step: "reason" });
       return;
     }
-    await apiClient.moveLeadStage(leadId, targetStageId, currentUser.name);
+    void doMove(lead, target);
+  };
+
+  const handleAttemptMove = (leadId: string, targetStageId: string) => {
+    const lead = leads.find((l) => l.id === leadId);
+    const target = pipelineStages.find((s) => s.id === targetStageId);
+    if (!lead || !target || lead.stageId === target.id) return;
+    const current = stages.find((st) => st.id === lead.stageId);
+    if (current?.isFinal) {
+      if (!canUnfinalizeLeads) {
+        onNotify("Negócio finalizado não pode ser movido. Só um administrador pode retirá-lo.");
+        return;
+      }
+      setPendingMove({ lead, target, step: "unfinalize" });
+      return;
+    }
+    if (target.isFinal) {
+      setPendingMove({ lead, target, step: "finalize" });
+      return;
+    }
+    continueMove(lead, target);
+  };
+
+  const handleMoveStage = async (stage: Stage, direction: -1 | 1) => {
+    const ids = pipelineStages.map((st) => st.id);
+    const i = ids.indexOf(stage.id);
+    const j = i + direction;
+    if (j < 0 || j >= ids.length) return;
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+    try {
+      await apiClient.reorderStages(stage.pipelineId, ids);
+      await onRefreshState();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "Erro ao reordenar etapas.");
+    }
+  };
+
+  const handleSaveStage = async (input: StageInput) => {
+    if (!activePipeline) return;
+    if (stageModal?.stage) {
+      await apiClient.updateStage(stageModal.stage.id, input);
+      onNotify("Etapa atualizada.");
+    } else {
+      await apiClient.createStage({ ...input, pipelineId: activePipeline.id });
+      onNotify("Etapa adicionada.");
+    }
+    setStageModal(null);
     await onRefreshState();
-    onNotify("Negócio movido no funil.");
   };
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
@@ -175,7 +268,17 @@ export function KanbanView({
 
               <button
                 type="button"
-                onClick={() => setShowNewStageModal(true)}
+                onClick={() => setRenamingPipeline(true)}
+                disabled={!activePipeline}
+                title="Renomear funil"
+                className="rounded-xl border border-slate-200 bg-white p-1.5 text-slate-500 hover:bg-slate-50 disabled:opacity-50"
+              >
+                <Pencil className="h-3.5 w-3.5" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setStageModal({})}
                 disabled={!activePipeline}
                 className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
               >
@@ -207,7 +310,9 @@ export function KanbanView({
 
           <div className="rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-800">
             {filteredLeads.length} {organization.vocabulary.lead.toLowerCase()}(s) ·{" "}
-            <span className="font-bold">{formatCurrencyBRL(totalPipelineCents)}</span>
+            <span className="font-bold" title="Valor em aberto: sem finalizados e perdidos">
+              {formatCurrencyBRL(totalPipelineCents)} em aberto
+            </span>
           </div>
         </div>
 
@@ -251,8 +356,12 @@ export function KanbanView({
       </div>
 
       <div className="thin-scrollbar flex flex-1 gap-4 overflow-x-auto p-5">
-        {pipelineStages.map((stage) => {
+        {pipelineStages.map((stage, stageIndex) => {
           const colLeads = filteredLeads.filter((l) => l.stageId === stage.id);
+          // Reordenar: só etapas sem cards (contagem real, sem filtros) e nunca depois da finalização.
+          const stageIsEmpty = (leadCountByStage.get(stage.id) ?? 0) === 0;
+          const canReorder = canManagePipelines && stageIsEmpty && !stage.isFinal;
+          const nextStage = pipelineStages[stageIndex + 1];
           const colSum = colLeads.reduce((acc, l) => acc + l.valueCents, 0);
           const isDropTarget = dragOverStageId === stage.id;
 
@@ -292,12 +401,52 @@ export function KanbanView({
                           ? `${stage.name} (${organization.vocabulary.lost})`
                           : stage.name}
                     </h3>
+                    {stage.isFinal && (
+                      <span
+                        className="inline-flex items-center gap-0.5 rounded-md bg-teal-100 px-1.5 py-0.5 text-[10px] font-bold text-teal-800"
+                        title="Etapa de finalização: cards não podem sair (só administrador)"
+                      >
+                        <Lock className="h-2.5 w-2.5" /> Final
+                      </span>
+                    )}
                   </div>
                   <div className="flex items-center gap-1">
                     <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-bold text-slate-700">
                       {colLeads.length}
                     </span>
-                    {canManagePipelines && !stage.isWon && !stage.isLost && colLeads.length === 0 && (
+                    {canReorder && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleMoveStage(stage, -1)}
+                          disabled={stageIndex === 0}
+                          className="text-slate-300 hover:text-slate-700 disabled:opacity-30"
+                          title="Mover etapa para a esquerda"
+                        >
+                          <ChevronLeft className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleMoveStage(stage, 1)}
+                          disabled={!nextStage || nextStage.isFinal}
+                          className="text-slate-300 hover:text-slate-700 disabled:opacity-30"
+                          title="Mover etapa para a direita"
+                        >
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        </button>
+                      </>
+                    )}
+                    {canManagePipelines && (
+                      <button
+                        type="button"
+                        onClick={() => setStageModal({ stage })}
+                        className="text-slate-300 hover:text-slate-700"
+                        title="Editar etapa"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                    {canManagePipelines && !stage.isWon && !stage.isLost && stageIsEmpty && (
                       <button
                         type="button"
                         onClick={async () => {
@@ -319,8 +468,30 @@ export function KanbanView({
 
                 <div className="mt-1.5 flex items-center justify-between text-xs text-slate-500">
                   <span className="font-semibold text-slate-700">{formatCurrencyBRL(colSum)}</span>
-                  <span>{stage.winProbability}% prob.</span>
+                  {canManagePipelines && !stageIsEmpty && !stage.isFinal && (
+                    <span className="text-[10px] text-slate-400" title="Só etapas sem cards podem mudar de posição">
+                      posição fixa
+                    </span>
+                  )}
                 </div>
+
+                {stage.requiredFields.length > 0 && (
+                  <div
+                    className="mt-2 mr-1 inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-800"
+                    title="O card só entra nesta etapa com estes campos preenchidos"
+                  >
+                    Exige: {stage.requiredFields.map((f) => STAGE_REQUIRED_FIELDS[f] ?? f).join(", ")}
+                  </div>
+                )}
+
+                {stage.aiCanMove && (
+                  <div
+                    className="mt-2 mr-1 inline-flex items-center gap-1 rounded-md border border-violet-200 bg-violet-50 px-2 py-0.5 text-[10px] font-semibold text-violet-800"
+                    title="O agente de IA pode avançar cards para esta etapa"
+                  >
+                    IA pode mover
+                  </div>
+                )}
 
                 {stage.requiresHuman && (
                   <div className="mt-2 inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
@@ -334,13 +505,15 @@ export function KanbanView({
                 {colLeads.map((lead) => {
                   const ownerMember = members.find((m) => m.id === lead.ownerUserId);
                   const doneTasks = lead.tasks.filter((t) => t.done).length;
+                  // Card finalizado só se move por quem pode retirá-lo da finalização.
+                  const canMoveThis = canMoveLeads && (!stage.isFinal || canUnfinalizeLeads);
 
                   return (
                     <div
                       key={lead.id}
-                      draggable={canMoveLeads}
+                      draggable={canMoveThis}
                       onDragStart={() => {
-                        if (canMoveLeads) setDraggingLeadId(lead.id);
+                        if (canMoveThis) setDraggingLeadId(lead.id);
                       }}
                       onDragEnd={() => {
                         setDraggingLeadId(null);
@@ -348,7 +521,8 @@ export function KanbanView({
                       }}
                       className={cn(
                         "rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm transition hover:border-emerald-300 hover:shadow",
-                        canMoveLeads && "cursor-grab active:cursor-grabbing",
+                        canMoveThis && "cursor-grab active:cursor-grabbing",
+                        stage.isFinal && "border-teal-200 bg-teal-50/40",
                       )}
                     >
                       <div className="flex items-start justify-between gap-2">
@@ -357,13 +531,25 @@ export function KanbanView({
                           <span className="text-xs font-bold text-emerald-700">
                             {formatCurrencyBRL(lead.valueCents)}
                           </span>
-                          {canDeleteLeads && (
+                          {canDeleteLeads && (!stage.isFinal || canDeleteFinalizedLeads) && (
                             <button
                               type="button"
                               onClick={async () => {
-                                await apiClient.deleteLead(lead.id);
-                                await onRefreshState();
-                                onNotify("Negócio removido.");
+                                if (
+                                  stage.isFinal &&
+                                  !window.confirm(
+                                    "Excluir um negócio finalizado remove um ganho real. A exclusão fica registrada na auditoria. Continuar?",
+                                  )
+                                ) {
+                                  return;
+                                }
+                                try {
+                                  await apiClient.deleteLead(lead.id);
+                                  await onRefreshState();
+                                  onNotify(stage.isFinal ? "Negócio finalizado excluído (registrado na auditoria)." : "Negócio removido.");
+                                } catch (err) {
+                                  onNotify(err instanceof Error ? err.message : "Erro ao excluir negócio.");
+                                }
                               }}
                               className="text-slate-300 hover:text-red-600"
                               title="Excluir negócio"
@@ -382,6 +568,14 @@ export function KanbanView({
                       {lead.lostReason && stage.isLost && (
                         <p className="mt-1.5 rounded bg-red-50 px-2 py-1 text-[11px] font-medium text-red-700">
                           Motivo: {lead.lostReason}
+                        </p>
+                      )}
+
+                      {stage.isFinal && (
+                        <p className="mt-1.5 inline-flex items-center gap-1 rounded bg-teal-100 px-2 py-1 text-[11px] font-medium text-teal-800">
+                          <Lock className="h-3 w-3" />
+                          Finalizado
+                          {lead.finalizedAt && ` em ${new Date(lead.finalizedAt).toLocaleDateString("pt-BR")}`}
                         </p>
                       )}
 
@@ -421,7 +615,7 @@ export function KanbanView({
                         </div>
                       </div>
 
-                      {canMoveLeads && (
+                      {canMoveThis && (
                         <select
                           value={lead.stageId}
                           onChange={(e) => handleAttemptMove(lead.id, e.target.value)}
@@ -571,114 +765,58 @@ export function KanbanView({
         </div>
       )}
 
-      {/* Modal Nova Etapa */}
-      {showNewStageModal && activePipeline && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              if (!newStageName.trim()) return;
-              await apiClient.createStage({
-                pipelineId: activePipeline.id,
-                name: newStageName,
-                color: "#0EA5E9",
-                winProbability: newStageProb,
-                requiresHuman: newStageReqHuman,
-              });
-              setShowNewStageModal(false);
-              setNewStageName("");
-              await onRefreshState();
-              onNotify("Etapa adicionada.");
-            }}
-            className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-2xl"
-          >
-            <h3 className="text-base font-bold text-slate-900">Nova Etapa em {activePipeline.name}</h3>
-            <div className="mt-3 space-y-3">
-              <input
-                type="text"
-                required
-                value={newStageName}
-                onChange={(e) => setNewStageName(e.target.value)}
-                placeholder="Nome da etapa"
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-              />
-              <div>
-                <label className="text-xs font-semibold text-slate-700">Probabilidade (%)</label>
-                <input
-                  type="number"
-                  min={0}
-                  max={100}
-                  value={newStageProb}
-                  onChange={(e) => setNewStageProb(Number(e.target.value))}
-                  className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-                />
-              </div>
-              <label className="flex items-center gap-2 text-xs">
-                <input
-                  type="checkbox"
-                  checked={newStageReqHuman}
-                  onChange={(e) => setNewStageReqHuman(e.target.checked)}
-                  className="accent-emerald-600"
-                />
-                Exige atendimento humano
-              </label>
-            </div>
-            <div className="mt-4 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setShowNewStageModal(false)}
-                className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold"
-              >
-                Cancelar
-              </button>
-              <button
-                type="submit"
-                className="rounded-xl bg-[#16A34A] px-3 py-1.5 text-xs font-semibold text-white"
-              >
-                Adicionar Etapa
-              </button>
-            </div>
-          </form>
-        </div>
+      {/* Modal etapa (criar / editar) */}
+      {stageModal && activePipeline && (
+        <StageFormModal
+          pipelineName={activePipeline.name}
+          stage={stageModal.stage}
+          stageCardCount={stageModal.stage ? leadCountByStage.get(stageModal.stage.id) ?? 0 : 0}
+          pipelineHasFinal={pipelineStages.some((st) => st.isFinal && st.id !== stageModal.stage?.id)}
+          wonLabel={organization.vocabulary.won}
+          lostLabel={organization.vocabulary.lost}
+          onClose={() => setStageModal(null)}
+          onSubmit={handleSaveStage}
+        />
       )}
 
-      {/* Modal Motivo de Perda */}
-      {losePrompt && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-          <div className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-2xl">
-            <h3 className="text-base font-bold text-slate-900">Registrar Motivo de {organization.vocabulary.lost}</h3>
-            <select
-              value={loseReason}
-              onChange={(e) => setLoseReason(e.target.value)}
-              className="mt-3 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-            >
-              <option value="Preço / Orçamento">Preço / Orçamento</option>
-              <option value="Fechou com concorrente">Fechou com concorrente</option>
-              <option value="Sem resposta (Follow-up)">Sem resposta (Follow-up)</option>
-              <option value="Perfil fora do ICP">Perfil fora do ICP</option>
-            </select>
-            <div className="mt-4 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setLosePrompt(null)}
-                className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  await apiClient.moveLeadStage(losePrompt.leadId, losePrompt.stageId, currentUser.name, loseReason);
-                  setLosePrompt(null);
-                  await onRefreshState();
-                }}
-                className="rounded-xl bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
-              >
-                Confirmar {organization.vocabulary.lost}
-              </button>
-            </div>
-          </div>
-        </div>
+      {renamingPipeline && activePipeline && (
+        <RenamePipelineModal
+          currentName={activePipeline.name}
+          onClose={() => setRenamingPipeline(false)}
+          onSubmit={async (name) => {
+            try {
+              await apiClient.updatePipeline(activePipeline.id, { name });
+              setRenamingPipeline(false);
+              await onRefreshState();
+              onNotify("Funil renomeado.");
+            } catch (err) {
+              onNotify(err instanceof Error ? err.message : "Erro ao renomear funil.");
+            }
+          }}
+        />
+      )}
+
+      {/* Confirmação de finalização / retirada */}
+      {pendingMove && (pendingMove.step === "finalize" || pendingMove.step === "unfinalize") && (
+        <FinalMoveConfirmModal
+          lead={pendingMove.lead}
+          mode={pendingMove.step}
+          targetStageName={pendingMove.target.name}
+          busy={moving}
+          onCancel={() => setPendingMove(null)}
+          onConfirm={() => continueMove(pendingMove.lead, pendingMove.target)}
+        />
+      )}
+
+      {/* Motivo da perda */}
+      {pendingMove && pendingMove.step === "reason" && (
+        <LostReasonModal
+          stage={pendingMove.target}
+          lostLabel={organization.vocabulary.lost}
+          busy={moving}
+          onCancel={() => setPendingMove(null)}
+          onConfirm={(reason) => void doMove(pendingMove.lead, pendingMove.target, reason)}
+        />
       )}
     </div>
   );

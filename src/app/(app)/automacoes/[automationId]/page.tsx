@@ -28,7 +28,7 @@ export default function AutomationEditorPage() {
       members={state.members}
       automations={state.automations ?? []}
       knownTags={collectKnownTags(state)}
-      canManageSessions={can("broadcasts:send")}
+      canManageSessions={can("automations:manage")}
       onOpenConversation={openConversation}
       onRefreshState={loadState}
       onNotify={notify}

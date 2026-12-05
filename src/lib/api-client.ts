@@ -111,6 +111,21 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   return json.data as T;
 }
 
+export interface StageInput {
+  name: string;
+  color: string;
+  requiresHuman: boolean;
+  /** A IA pode mover o card para esta etapa (só etapas comuns, só para frente). */
+  aiCanMove: boolean;
+  /** Campos do card exigidos para entrar na etapa: value | company | phone | owner. */
+  requiredFields: string[];
+  isWon: boolean;
+  isLost: boolean;
+  isFinal: boolean;
+  requireLostReason: boolean;
+  lostReasons: string[];
+}
+
 export const apiClient = {
   getHealth(): Promise<{
     ok: boolean;
@@ -250,17 +265,27 @@ export const apiClient = {
     return apiRequest(`/pipelines/${pipelineId}`, { method: "DELETE" });
   },
 
-  createStage(payload: {
-    pipelineId: string;
-    name: string;
-    color: string;
-    winProbability: number;
-    requiresHuman: boolean;
-  }): Promise<Stage> {
+  updatePipeline(pipelineId: string, patch: { name: string }): Promise<void> {
+    return apiRequest(`/pipelines/${pipelineId}`, { method: "PATCH", body: JSON.stringify(patch) });
+  },
+
+  /** Nova ordem das etapas (só etapas sem cards mudam de posição; finalização por último). */
+  reorderStages(pipelineId: string, stageIds: string[]): Promise<void> {
+    return apiRequest(`/pipelines/${pipelineId}/stages/order`, {
+      method: "PUT",
+      body: JSON.stringify({ stageIds }),
+    });
+  },
+
+  createStage(payload: StageInput & { pipelineId: string }): Promise<Stage> {
     return apiRequest<Stage>("/stages", {
       method: "POST",
       body: JSON.stringify(payload),
     });
+  },
+
+  updateStage(stageId: string, patch: Partial<StageInput>): Promise<void> {
+    return apiRequest(`/stages/${stageId}`, { method: "PATCH", body: JSON.stringify(patch) });
   },
 
   deleteStage(stageId: string): Promise<void> {
@@ -525,26 +550,6 @@ export const apiClient = {
     return apiRequest(`/meta-templates/${id}`, { method: "DELETE" });
   },
 
-  createBroadcast(payload: {
-    name: string;
-    channelSessionId: string;
-    messageType?: "text" | "template";
-    bodyText?: string;
-    templateId?: string;
-    templateVariables?: string[];
-    recipients: Array<{ name: string; phone: string }>;
-    antiBanOverride?: Partial<EvolutionAntiBanConfig>;
-    respectBusinessHours?: boolean;
-  }): Promise<BroadcastCampaign> {
-    return apiRequest<BroadcastCampaign>("/broadcasts", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
-  },
-
-  deleteBroadcast(id: string): Promise<void> {
-    return apiRequest(`/broadcasts/${id}`, { method: "DELETE" });
-  },
 
   createAutomation(payload: {
     name: string;

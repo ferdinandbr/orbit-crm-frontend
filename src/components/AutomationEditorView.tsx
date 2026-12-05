@@ -494,6 +494,7 @@ const FIXED_VALUE_OPTIONS: Record<string, Array<{ value: string; label: string }
     { value: "open", label: "Aberto" },
     { value: "won", label: "Ganho" },
     { value: "lost", label: "Perdido" },
+    { value: "finalized", label: "Finalizado" },
   ],
   "conversation.status": [
     { value: "new_request", label: "Nova solicitação" },
@@ -1803,7 +1804,8 @@ function StepConfigPanel({
             >
               <option value="">Selecione...</option>
               {stages
-                .filter((s) => !step.config.pipelineId || s.pipelineId === step.config.pipelineId)
+                // Finalização só por pessoa (com confirmação) — fora das automações.
+                .filter((s) => !s.isFinal && (!step.config.pipelineId || s.pipelineId === step.config.pipelineId))
                 .map((s) => (
                   <option key={s.id} value={s.id}>{s.name}</option>
                 ))}
@@ -2038,7 +2040,7 @@ function StepConfigPanel({
             >
               <option value="">Selecione...</option>
               {stages
-                .filter((st) => st.pipelineId === step.config.pipelineId)
+                .filter((st) => st.pipelineId === step.config.pipelineId && !st.isFinal)
                 .map((st) => (
                   <option key={st.id} value={st.id}>{st.name}</option>
                 ))}
@@ -2131,9 +2133,21 @@ function StepConfigPanel({
       )}
 
       {step.type === "close_conversation" && (
-        <p className="rounded-lg bg-slate-100 p-3 text-xs text-slate-600">
-          Marca a conversa como resolvida, pausa a IA e registra um aviso de sistema. Nenhuma mensagem é enviada ao contato.
-        </p>
+        <div className="space-y-2">
+          <label className="block text-xs font-medium text-slate-600 mb-1">Atendente da conversa</label>
+          <select
+            value={step.config.removeAssignee === true ? "remove" : "keep"}
+            onChange={(e) => updateConfig("removeAssignee", e.target.value === "remove")}
+            className="w-full rounded-lg border px-3 py-2 text-sm"
+          >
+            <option value="keep">Manter o atendente</option>
+            <option value="remove">Remover o atendente</option>
+          </select>
+          <p className="rounded-lg bg-slate-100 p-3 text-xs text-slate-600">
+            Marca a conversa como resolvida e pausa a IA. Deixa uma nota privada na conversa com a ação e o nome da
+            automação. Nenhuma mensagem é enviada ao contato.
+          </p>
+        </div>
       )}
 
       {step.type === "set_ai" && (

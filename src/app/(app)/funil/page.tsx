@@ -18,6 +18,8 @@ export default function FunilPage() {
       canMoveLeads={can("leads:move")}
       canDeleteLeads={can("leads:delete")}
       canManagePipelines={can("pipelines:manage")}
+      canUnfinalizeLeads={can("leads:unfinalize")}
+      canDeleteFinalizedLeads={can("leads:delete_finalized")}
       canViewInbox={can("inbox:view")}
       onRefreshState={loadState}
       onOpenConversation={openConversation}

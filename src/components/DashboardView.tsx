@@ -8,7 +8,7 @@ import {
   Headset,
   Kanban,
   Layers,
-  Megaphone,
+  Workflow,
   MessageSquare,
   QrCode,
   RefreshCw,
@@ -29,7 +29,7 @@ interface DashboardViewProps {
   canCreateConversation?: boolean;
   canViewKanban?: boolean;
   canCreateLead?: boolean;
-  canSendBroadcast?: boolean;
+  canCreateAutomation?: boolean;
   canEditChannels?: boolean;
   onNavigate: (tab: "inbox" | "kanban" | "automations" | "ai" | "settings") => void;
   onOpenConversation: (convId: string) => void;
@@ -82,7 +82,7 @@ export function DashboardView({
   canCreateConversation = true,
   canViewKanban = true,
   canCreateLead = true,
-  canSendBroadcast = true,
+  canCreateAutomation = true,
   canEditChannels = true,
   onNavigate,
   onOpenConversation,
@@ -270,13 +270,13 @@ export function DashboardView({
               Atualizar
             </button>
 
-            {canSendBroadcast ? (
+            {canCreateAutomation ? (
               <button
                 type="button"
                 onClick={() => onNavigate("automations")}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-[#16A34A] px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-[#15803D]"
               >
-                <Megaphone className="h-3.5 w-3.5" /> Novo Disparo
+                <Workflow className="h-3.5 w-3.5" /> Nova automação
               </button>
             ) : canViewInbox ? (
               <button
@@ -333,7 +333,7 @@ export function DashboardView({
                   {formatCurrencyBRL(kpis.wonValueCents ?? 0)}
                 </div>
                 <div className="mt-3 flex items-center justify-between text-[11px] text-slate-500">
-                  <span>{kpis.wonLeadsCount} ganho(s)</span>
+                  <span>{kpis.wonLeadsCount} finalizado(s)</span>
                   <span>{kpis.lostLeadsCount} perdido(s)</span>
                 </div>
               </div>
@@ -886,18 +886,22 @@ export function DashboardView({
                             <span
                               className={cn(
                                 "inline-flex items-center rounded-full px-2.5 py-0.5 text-[10px] font-bold",
-                                deal.status === "won"
-                                  ? "bg-emerald-50 text-[#15803D]"
-                                  : deal.status === "lost"
-                                    ? "bg-rose-50 text-rose-700"
-                                    : "bg-sky-50 text-sky-700",
+                                deal.status === "finalized"
+                                  ? "bg-teal-100 text-teal-800"
+                                  : deal.status === "won"
+                                    ? "bg-emerald-50 text-[#15803D]"
+                                    : deal.status === "lost"
+                                      ? "bg-rose-50 text-rose-700"
+                                      : "bg-sky-50 text-sky-700",
                               )}
                             >
-                              {deal.status === "won"
-                                ? "Ganho"
-                                : deal.status === "lost"
-                                  ? "Perdido"
-                                  : "Em andamento"}
+                              {deal.status === "finalized"
+                                ? "Finalizado"
+                                : deal.status === "won"
+                                  ? "Ganho"
+                                  : deal.status === "lost"
+                                    ? "Perdido"
+                                    : "Em andamento"}
                             </span>
                           )}
                         </td>

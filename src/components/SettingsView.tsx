@@ -797,6 +797,56 @@ export function SettingsView({
                         Opt-Out automático (STOP/SAIR)
                       </label>
                     </div>
+
+                    {/* Envio humanizado (Evolution): visto -> digitando -> enviar */}
+                    <div className="mt-3 rounded-lg border border-slate-200 bg-white p-3 text-xs text-slate-700">
+                      <div className="flex flex-wrap gap-4">
+                        <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium">
+                          <input
+                            type="checkbox"
+                            disabled={!canEditChannels}
+                            checked={antiBan.humanizeSend ?? true}
+                            onChange={(e) => setAntiBan((a) => ({ ...a, humanizeSend: e.target.checked }))}
+                            className="accent-emerald-600"
+                          />
+                          Digitação humanizada (mostra &quot;digitando...&quot; antes de enviar)
+                        </label>
+                        <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium">
+                          <input
+                            type="checkbox"
+                            disabled={!canEditChannels}
+                            checked={antiBan.markSeen ?? true}
+                            onChange={(e) => setAntiBan((a) => ({ ...a, markSeen: e.target.checked }))}
+                            className="accent-emerald-600"
+                          />
+                          Marcar como lida antes de responder
+                        </label>
+                      </div>
+                      {(antiBan.humanizeSend ?? true) && (
+                        <div className="mt-2.5 grid grid-cols-3 gap-2">
+                          {([
+                            { key: "typingMsPerChar", label: "ms por caractere", fallback: 55 },
+                            { key: "typingMinMs", label: "Digitando mín. (ms)", fallback: 1200 },
+                            { key: "typingMaxMs", label: "Digitando máx. (ms)", fallback: 9000 },
+                          ] as const).map((f) => (
+                            <div key={f.key}>
+                              <label className="font-semibold text-slate-700">{f.label}</label>
+                              <input
+                                type="number"
+                                min={0}
+                                disabled={!canEditChannels}
+                                value={antiBan[f.key] ?? f.fallback}
+                                onChange={(e) => setAntiBan((a) => ({ ...a, [f.key]: Number(e.target.value) }))}
+                                className={cn(
+                                  "mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5",
+                                  !canEditChannels && "cursor-not-allowed bg-slate-50 text-slate-500",
+                                )}
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   </div>
 
                   {evolutionFeedback && (

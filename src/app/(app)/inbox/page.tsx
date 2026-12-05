@@ -18,6 +18,7 @@ export default function InboxPage() {
   return (
     <InboxView
       vocabularyLead={state.activeOrganization.vocabulary.lead}
+      vocabularyLost={state.activeOrganization.vocabulary.lost}
       currentUser={currentUser}
       members={state.members}
       channels={state.channels}

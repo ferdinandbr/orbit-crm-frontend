@@ -54,6 +54,7 @@ const LEAD_STATUS_OPTIONS = [
   { value: "open", label: "Em aberto" },
   { value: "won", label: "Ganhos" },
   { value: "lost", label: "Perdidos" },
+  { value: "finalized", label: "Finalizados" },
 ];
 
 // ---------------------------------------------------------------------------

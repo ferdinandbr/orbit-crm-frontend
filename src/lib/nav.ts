@@ -26,7 +26,7 @@ export const NAV_ITEMS: NavItem[] = [
   { key: "dashboard", path: "/dashboard", label: "Dashboard", perm: "dashboard:view", section: "operacao" },
   { key: "inbox", path: "/inbox", label: "Inbox", perm: "inbox:view", section: "operacao" },
   { key: "kanban", path: "/funil", label: "Funil Kanban", perm: "leads:view", section: "operacao" },
-  { key: "automations", path: "/automacoes", label: "Automações", perm: "broadcasts:view", section: "operacao" },
+  { key: "automations", path: "/automacoes", label: "Automações", perm: "automations:view", section: "operacao" },
   { key: "ai", path: "/assistente", label: "Assistente", perm: "ai:view", section: "operacao" },
   { key: "team", path: "/equipe", label: "Equipe", perm: "team:view", section: "operacao" },
   { key: "roles", path: "/perfis", label: "Perfis & Permissões", perm: "roles:view", section: "administracao" },

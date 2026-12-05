@@ -14,7 +14,7 @@ export default function DashboardPage() {
       canCreateConversation={can("inbox:view") && can("conversations:create")}
       canViewKanban={can("leads:view")}
       canCreateLead={can("leads:view") && can("leads:create")}
-      canSendBroadcast={can("broadcasts:view") && can("broadcasts:send")}
+      canCreateAutomation={can("automations:manage")}
       canEditChannels={can("channels:view") && can("channels:edit")}
       onNavigate={navigateTo}
       onOpenConversation={openConversation}

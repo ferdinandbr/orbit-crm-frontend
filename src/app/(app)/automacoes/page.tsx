@@ -14,8 +14,8 @@ export default function AutomacoesPage() {
       stages={state.stages}
       members={state.members}
       knownTags={collectKnownTags(state)}
-      canCreate={can("broadcasts:send")}
-      canDelete={can("broadcasts:delete")}
+      canCreate={can("automations:manage")}
+      canDelete={can("automations:delete")}
       onRefreshState={loadState}
       onNotify={notify}
     />

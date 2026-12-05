@@ -67,6 +67,15 @@ export interface EvolutionAntiBanConfig {
   warmupEnabled: boolean;
   businessHoursOnly: boolean;
   stopOptOutEnabled: boolean;
+  /** Envio "humanizado" na Evolution: visto -> digitando (proporcional) -> enviar. */
+  humanizeSend?: boolean;
+  /** Marca a última mensagem recebida como lida (visto) antes de responder. */
+  markSeen?: boolean;
+  /** Milissegundos de "digitando" por caractere do texto. */
+  typingMsPerChar?: number;
+  /** Piso/teto da janela de "digitando" (ms). */
+  typingMinMs?: number;
+  typingMaxMs?: number;
 }
 
 export interface ChannelSession {
@@ -268,9 +277,16 @@ export interface Stage {
   name: string;
   position: number;
   color: string;
-  winProbability: number;
   isWon: boolean;
   isLost: boolean;
+  /** Etapa de finalização (uma por funil, sempre a última). Só ela conta como ganho real. */
+  isFinal: boolean;
+  /** Etapa de perda: exige motivo ao mover para cá. */
+  requireLostReason: boolean;
+  /** A IA pode mover o card para esta etapa (só para frente). */
+  aiCanMove: boolean;
+  /** Motivos cadastrados (além de "Outro", texto livre). */
+  lostReasons: string[];
   requiresHuman: boolean;
   requiredFields: string[];
 }
@@ -297,6 +313,8 @@ export interface Lead {
   ownerKind: AssigneeKind;
   tags: string[];
   lostReason?: string;
+  /** ISO — quando entrou na etapa de finalização. */
+  finalizedAt?: string | null;
   notes: string;
   tasks: LeadTask[];
   createdAtLabel: string;
@@ -436,7 +454,7 @@ export interface AutomationAudienceFilter {
   /** Negócio do contato em uma destas etapas. */
   stageIds?: string[];
   /** Status do negócio. */
-  leadStatus?: ("open" | "won" | "lost")[];
+  leadStatus?: ("open" | "won" | "lost" | "finalized")[];
   /** Responsável pelo negócio. */
   ownerUserIds?: string[];
   /** Tags (do contato ou de alguma conversa dele). */
@@ -681,7 +699,7 @@ export interface DashboardSummary {
     stageName: string;
     stageColor: string;
     valueCents: number | null;
-    status: "won" | "lost" | "open";
+    status: "finalized" | "won" | "lost" | "open";
     createdAtLabel: string;
     conversationId: string | null;
   }>;
