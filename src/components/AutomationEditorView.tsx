@@ -1487,6 +1487,7 @@ function StepConfigPanel({
                   className={cn("w-full rounded-lg border px-3 py-2 text-sm", !step.config.bodyText && "border-red-300")}
                 />
                 <MissingFieldHint show={!step.config.bodyText} message="Digite o texto da mensagem" />
+                <VariablesHint />
               </div>
             )}
 
@@ -1606,6 +1607,7 @@ function StepConfigPanel({
                 maxLength={1024}
                 className={cn("w-full rounded-lg border px-3 py-2 text-sm", !String(step.config.bodyText ?? "").trim() && "border-red-300")}
               />
+              <VariablesHint />
             </div>
 
             <div>
