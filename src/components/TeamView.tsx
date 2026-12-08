@@ -39,8 +39,6 @@ interface TeamViewProps {
   canUpdateUser?: boolean;
   canRemove?: boolean;
   canConfigureRouting?: boolean;
-  /** Definir status manual de presença (ausente/busy) — admin/dev. */
-  canSetStatus?: boolean;
   onRefreshState: () => Promise<void>;
   onNotify: (msg: string) => void;
 }
@@ -67,7 +65,6 @@ export function TeamView({
   canUpdateUser,
   canRemove,
   canConfigureRouting,
-  canSetStatus,
   onRefreshState,
   onNotify,
 }: TeamViewProps) {
@@ -76,7 +73,6 @@ export function TeamView({
   const allowUpdateUser = canUpdateUser ?? canManage;
   const allowRemove = canRemove ?? canManage;
   const allowRouting = canConfigureRouting ?? canManage;
-  const allowSetStatus = canSetStatus ?? false;
   const allowActions = allowUpdateUser || allowEdit || allowRemove;
 
   // O perfil Desenvolvedor nunca aparece nos selects nem na listagem da equipe.
@@ -434,17 +430,8 @@ export function TeamView({
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs">
                 {pageMembers.map((m) => {
-                  // Status manual (ausente/busy) só admin/dev (presence:set-status).
-                  // Online/offline é automático (presença por conexão), por isso o
-                  // dropdown não altera o online/offline real.
-                  const canChangePresence = m.isActive && allowSetStatus;
+                  const canChangePresence = m.isActive && (allowEdit || m.id === currentUser.id);
                   const operationalValue: PresenceStatus = m.isActive ? m.presence : "offline";
-                  const operationalLabel =
-                    operationalValue === "online"
-                      ? "Online"
-                      : operationalValue === "busy"
-                        ? "Ausente"
-                        : "Offline";
                   const hasRowActions =
                     allowUpdateUser || (m.id !== currentUser.id && (allowEdit || allowRemove));
 
@@ -547,65 +534,40 @@ export function TeamView({
                       </td>
 
                       <td className="px-4 py-3.5">
-                        {allowSetStatus ? (
-                          <select
-                            aria-label={`Status operacional de ${m.name}`}
-                            value={operationalValue}
-                            disabled={!canChangePresence}
-                            title={
-                              !m.isActive
-                                ? "Usuários inativos permanecem Offline e não podem ter o status operacional alterado."
-                                : undefined
+                        <select
+                          aria-label={`Status operacional de ${m.name}`}
+                          value={operationalValue}
+                          disabled={!canChangePresence}
+                          title={
+                            !m.isActive
+                              ? "Usuários inativos permanecem Offline e não podem ter o status operacional alterado."
+                              : undefined
+                          }
+                          onChange={async (e) => {
+                            try {
+                              await apiClient.updateTeamMember(m.id, {
+                                presence: e.target.value as PresenceStatus,
+                              });
+                              await onRefreshState();
+                            } catch (err) {
+                              onNotify(
+                                err instanceof Error ? err.message : "Erro ao atualizar status operacional.",
+                              );
                             }
-                            onChange={async (e) => {
-                              try {
-                                await apiClient.updateTeamMember(m.id, {
-                                  presence: e.target.value as PresenceStatus,
-                                });
-                                await onRefreshState();
-                              } catch (err) {
-                                onNotify(
-                                  err instanceof Error ? err.message : "Erro ao atualizar status operacional.",
-                                );
-                              }
-                            }}
-                            className={cn(
-                              "rounded-lg border px-2.5 py-1 text-xs font-semibold focus:outline-none disabled:cursor-not-allowed disabled:opacity-70",
-                              operationalValue === "online"
-                                ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-                                : operationalValue === "busy"
-                                  ? "border-amber-200 bg-amber-50 text-amber-800"
-                                  : "border-slate-200 bg-slate-100 text-slate-600",
-                            )}
-                          >
-                            <option value="online">Online</option>
-                            <option value="busy">Ausente</option>
-                            <option value="offline">Offline</option>
-                          </select>
-                        ) : (
-                          <span
-                            className={cn(
-                              "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold",
-                              operationalValue === "online"
-                                ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-                                : operationalValue === "busy"
-                                  ? "border-amber-200 bg-amber-50 text-amber-800"
-                                  : "border-slate-200 bg-slate-100 text-slate-600",
-                            )}
-                          >
-                            <span
-                              className={cn(
-                                "h-1.5 w-1.5 rounded-full",
-                                operationalValue === "online"
-                                  ? "bg-emerald-500"
-                                  : operationalValue === "busy"
-                                    ? "bg-amber-500"
-                                    : "bg-slate-400",
-                              )}
-                            />
-                            {operationalLabel}
-                          </span>
-                        )}
+                          }}
+                          className={cn(
+                            "rounded-lg border px-2.5 py-1 text-xs font-semibold focus:outline-none disabled:cursor-not-allowed disabled:opacity-70",
+                            operationalValue === "online"
+                              ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                              : operationalValue === "busy"
+                                ? "border-amber-200 bg-amber-50 text-amber-800"
+                                : "border-slate-200 bg-slate-100 text-slate-600",
+                          )}
+                        >
+                          <option value="online">Online</option>
+                          <option value="busy">Ausente</option>
+                          <option value="offline">Offline</option>
+                        </select>
                       </td>
 
                       <td className="px-4 py-3.5 text-right font-semibold text-slate-700">

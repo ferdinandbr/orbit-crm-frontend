@@ -8,12 +8,20 @@ import type {
   ConversationStatus,
   DashboardSummary,
   EvolutionAntiBanConfig,
+  EvolutionSecretTtl,
+  Automation,
+  AutomationAudience,
+  AutomationStatus,
+  AutomationSession,
+  AutomationSessionsPage,
+  AutomationStep,
+  AutomationTriggerConfig,
+  AutomationTriggerType,
   KnowledgeSource,
   Lead,
   LeadTask,
   Message,
   MetaTemplate,
-  NotificationsResponse,
   Organization,
   Pipeline,
   QuickReply,
@@ -103,6 +111,21 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   return json.data as T;
 }
 
+export interface StageInput {
+  name: string;
+  color: string;
+  requiresHuman: boolean;
+  /** A IA pode mover o card para esta etapa (só etapas comuns, só para frente). */
+  aiCanMove: boolean;
+  /** Campos do card exigidos para entrar na etapa: value | company | phone | owner. */
+  requiredFields: string[];
+  isWon: boolean;
+  isLost: boolean;
+  isFinal: boolean;
+  requireLostReason: boolean;
+  lostReasons: string[];
+}
+
 export const apiClient = {
   getHealth(): Promise<{
     ok: boolean;
@@ -138,31 +161,15 @@ export const apiClient = {
     return apiRequest<TenantStateResponse>("/state");
   },
 
-  /** REALTIME-NOTIFICATIONS: notificações persistidas do usuário logado. */
-  getNotifications(): Promise<NotificationsResponse> {
-    return apiRequest<NotificationsResponse>("/notifications");
-  },
-
-  /**
-   * Marca notificações como lidas. Sem filtro → todas; por conversa (ao abrir/focar
-   * no Inbox) ou por id específico.
-   */
-  markNotificationsRead(
-    filter: { conversationId?: string; notificationId?: string } = {},
-  ): Promise<{ updated: number }> {
-    return apiRequest<{ updated: number }>("/notifications/read", {
-      method: "POST",
-      body: JSON.stringify(filter),
-    });
-  },
-
-  getDashboard(days = 7): Promise<DashboardSummary> {
-    return apiRequest<DashboardSummary>(`/dashboard?days=${days}`);
+  getDashboard(days = 7, pipelineId?: string): Promise<DashboardSummary> {
+    const params = new URLSearchParams({ days: String(days) });
+    if (pipelineId) params.set("pipelineId", pipelineId);
+    return apiRequest<DashboardSummary>(`/dashboard?${params}`);
   },
 
   updateOrganization(
     targetOrgId: string,
-    patch: Partial<Pick<Organization, "routingMode" | "defaultChannelId">>,
+    patch: Partial<Pick<Organization, "routingMode">>,
   ): Promise<void> {
     return apiRequest(`/organizations/${targetOrgId}`, {
       method: "PATCH",
@@ -191,16 +198,12 @@ export const apiClient = {
     return apiRequest(`/conversations/${conversationId}`, { method: "DELETE" });
   },
 
-  deleteMessage(conversationId: string, messageId: string): Promise<void> {
-    return apiRequest(`/conversations/${conversationId}/messages/${messageId}`, { method: "DELETE" });
-  },
-
   sendMessage(
     conversationId: string,
     payload: {
       body: string;
       direction: "inbound" | "outbound" | "internal_note" | "system";
-      messageType?: "text" | "template" | "invoice" | "location" | "audio" | "image" | "document";
+      messageType?: "text" | "template" | "invoice" | "location";
       senderKind?: "contact" | "agent" | "ai" | "system";
       senderName?: string;
       metadata?: Message["metadata"];
@@ -240,11 +243,6 @@ export const apiClient = {
     });
   },
 
-  /** Finaliza o atendimento (status = resolved) e registra o evento de roteamento. */
-  finalizeConversation(conversationId: string): Promise<void> {
-    return apiRequest(`/conversations/${conversationId}/finalize`, { method: "POST" });
-  },
-
   createQuickReply(payload: { shortcut: string; title: string; body: string }): Promise<QuickReply> {
     return apiRequest<QuickReply>("/quick-replies", {
       method: "POST",
@@ -256,20 +254,10 @@ export const apiClient = {
     return apiRequest(`/quick-replies/${id}`, { method: "DELETE" });
   },
 
-  createPipeline(name: string, objective?: string | null): Promise<Pipeline> {
+  createPipeline(name: string): Promise<Pipeline> {
     return apiRequest<Pipeline>("/pipelines", {
       method: "POST",
-      body: JSON.stringify({ name, objective: objective ?? null }),
-    });
-  },
-
-  updatePipeline(
-    pipelineId: string,
-    patch: { name?: string; objective?: string | null },
-  ): Promise<void> {
-    return apiRequest(`/pipelines/${pipelineId}`, {
-      method: "PATCH",
-      body: JSON.stringify(patch),
+      body: JSON.stringify({ name }),
     });
   },
 
@@ -277,42 +265,31 @@ export const apiClient = {
     return apiRequest(`/pipelines/${pipelineId}`, { method: "DELETE" });
   },
 
-  createStage(payload: {
-    pipelineId: string;
-    name: string;
-    color: string;
-    winProbability: number;
-    requiresHuman: boolean;
-    isWon?: boolean;
-    isLost?: boolean;
-    isEntryStage?: boolean;
-    insertAfterStageId?: string | null;
-  }): Promise<Stage> {
+  updatePipeline(pipelineId: string, patch: { name: string }): Promise<void> {
+    return apiRequest(`/pipelines/${pipelineId}`, { method: "PATCH", body: JSON.stringify(patch) });
+  },
+
+  /** Nova ordem das etapas (só etapas sem cards mudam de posição; finalização por último). */
+  reorderStages(pipelineId: string, stageIds: string[]): Promise<void> {
+    return apiRequest(`/pipelines/${pipelineId}/stages/order`, {
+      method: "PUT",
+      body: JSON.stringify({ stageIds }),
+    });
+  },
+
+  createStage(payload: StageInput & { pipelineId: string }): Promise<Stage> {
     return apiRequest<Stage>("/stages", {
       method: "POST",
       body: JSON.stringify(payload),
     });
   },
 
-  updateStage(
-    stageId: string,
-    patch: { name?: string; color?: string; winProbability?: number; requiresHuman?: boolean; isWon?: boolean; isLost?: boolean; isEntryStage?: boolean },
-  ): Promise<void> {
-    return apiRequest(`/stages/${stageId}`, {
-      method: "PATCH",
-      body: JSON.stringify(patch),
-    });
+  updateStage(stageId: string, patch: Partial<StageInput>): Promise<void> {
+    return apiRequest(`/stages/${stageId}`, { method: "PATCH", body: JSON.stringify(patch) });
   },
 
   deleteStage(stageId: string): Promise<void> {
     return apiRequest(`/stages/${stageId}`, { method: "DELETE" });
-  },
-
-  reorderStages(pipelineId: string, stageIds: string[]): Promise<void> {
-    return apiRequest("/stages/reorder", {
-      method: "PATCH",
-      body: JSON.stringify({ pipelineId, stageIds }),
-    });
   },
 
   createLead(payload: {
@@ -343,16 +320,9 @@ export const apiClient = {
     });
   },
 
-  moveLeadPipeline(leadId: string, pipelineId: string): Promise<void> {
-    return apiRequest(`/leads/${leadId}/pipeline`, {
-      method: "PATCH",
-      body: JSON.stringify({ pipelineId }),
-    });
-  },
-
   patchLead(
     leadId: string,
-    patch: { valueCents?: number; title?: string; notes?: string; tasks?: LeadTask[]; ownerUserId?: string | null; tags?: string[] },
+    patch: { valueCents?: number; title?: string; notes?: string; tasks?: LeadTask[] },
   ): Promise<void> {
     return apiRequest(`/leads/${leadId}`, {
       method: "PATCH",
@@ -515,6 +485,16 @@ export const apiClient = {
     return apiRequest<{ status: string; qrImageBase64: string | null }>(`/channels/${channelId}/qr`);
   },
 
+  regenerateEvolutionWebhookSecret(
+    channelId: string,
+    ttl: EvolutionSecretTtl,
+  ): Promise<{ secret: string; expiresAt: string | null }> {
+    return apiRequest<{ secret: string; expiresAt: string | null }>(
+      `/channels/${channelId}/evolution/webhook-secret`,
+      { method: "POST", body: JSON.stringify({ ttl }) },
+    );
+  },
+
   async testChannelConnection(
     payload:
       | { provider: "evolution"; baseUrl: string; instanceName: string; apiKey?: string }
@@ -541,7 +521,7 @@ export const apiClient = {
   },
 
   addMetaTemplate(
-    payload: Omit<MetaTemplate, "id" | "organizationId"> & { submitToMeta?: boolean },
+    payload: Omit<MetaTemplate, "id" | "organizationId"> & { submitToMeta?: boolean; quickReplies?: string[] },
   ): Promise<MetaTemplate & { metaSyncStatus?: string }> {
     return apiRequest<MetaTemplate & { metaSyncStatus?: string }>("/meta-templates", {
       method: "POST",
@@ -570,25 +550,82 @@ export const apiClient = {
     return apiRequest(`/meta-templates/${id}`, { method: "DELETE" });
   },
 
-  createBroadcast(payload: {
+
+  createAutomation(payload: {
     name: string;
-    channelSessionId: string;
-    messageType?: "text" | "template";
-    bodyText?: string;
-    templateId?: string;
-    templateVariables?: string[];
-    recipients: Array<{ name: string; phone: string }>;
-    antiBanOverride?: Partial<EvolutionAntiBanConfig>;
-    respectBusinessHours?: boolean;
-  }): Promise<BroadcastCampaign> {
-    return apiRequest<BroadcastCampaign>("/broadcasts", {
+    description?: string;
+    audience?: AutomationAudience;
+    triggerType?: AutomationTriggerType;
+    triggerConfig?: AutomationTriggerConfig;
+    channelSessionId?: string;
+  }): Promise<Automation> {
+    return apiRequest<Automation>("/automations", {
       method: "POST",
       body: JSON.stringify(payload),
     });
   },
 
-  deleteBroadcast(id: string): Promise<void> {
-    return apiRequest(`/broadcasts/${id}`, { method: "DELETE" });
+  updateAutomation(
+    automationId: string,
+    patch: {
+      name?: string;
+      description?: string;
+      status?: AutomationStatus;
+      triggerType?: AutomationTriggerType;
+      triggerConfig?: AutomationTriggerConfig;
+      audience?: AutomationAudience;
+      channelSessionId?: string | null;
+    },
+  ): Promise<{ enrolled?: number; warning?: string } | undefined> {
+    return apiRequest(`/automations/${automationId}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
+  },
+
+  deleteAutomation(automationId: string): Promise<void> {
+    return apiRequest(`/automations/${automationId}`, { method: "DELETE" });
+  },
+
+  saveAutomationSteps(
+    automationId: string,
+    steps: Array<Partial<AutomationStep> & { type: string }>,
+  ): Promise<AutomationStep[]> {
+    return apiRequest<AutomationStep[]>(`/automations/${automationId}/steps`, {
+      method: "PUT",
+      body: JSON.stringify({ steps }),
+    });
+  },
+
+  listAutomationSessions(
+    automationId: string,
+    params: { status?: string; stepId?: string; q?: string; page?: number; pageSize?: number } = {},
+  ): Promise<AutomationSessionsPage> {
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== "") qs.set(k, String(v));
+    const suffix = qs.toString() ? `?${qs}` : "";
+    return apiRequest<AutomationSessionsPage>(`/automations/${automationId}/sessions${suffix}`);
+  },
+
+  getAutomationSession(automationId: string, sessionId: string): Promise<AutomationSession> {
+    return apiRequest<AutomationSession>(`/automations/${automationId}/sessions/${sessionId}`);
+  },
+
+  actOnAutomationSession(automationId: string, sessionId: string, action: "cancel" | "retry"): Promise<{ count: number }> {
+    return apiRequest<{ count: number }>(`/automations/${automationId}/sessions/${sessionId}/${action}`, { method: "POST" });
+  },
+
+  cancelAllAutomationSessions(automationId: string): Promise<{ count: number }> {
+    return apiRequest<{ count: number }>(`/automations/${automationId}/sessions/cancel-all`, { method: "POST" });
+  },
+
+  resolveAutomationAudience(
+    audience: AutomationAudience,
+  ): Promise<{ estimatedCount: number; sample: Array<{ name: string; phone: string }> }> {
+    return apiRequest("/automations/resolve-audience", {
+      method: "POST",
+      body: JSON.stringify({ audience }),
+    });
   },
 
   updateProfileAvatar(avatarUrl: string | null): Promise<void> {
@@ -614,5 +651,13 @@ export const apiClient = {
       method: "POST",
       body: JSON.stringify(payload),
     });
+  },
+
+  markNotificationRead(notificationId: string): Promise<void> {
+    return apiRequest(`/notifications/${notificationId}/read`, { method: "PATCH" });
+  },
+
+  markAllNotificationsRead(): Promise<void> {
+    return apiRequest("/notifications/mark-all-read", { method: "POST" });
   },
 };

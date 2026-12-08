@@ -8,7 +8,7 @@ import type { ChannelCapabilities, ChannelProvider } from "./types";
 export const CHANNEL_CAPABILITIES: Record<ChannelProvider, ChannelCapabilities> = {
   evolution: {
     provider: "evolution",
-    label: "Evolution Go (QR Code / Baileys)",
+    label: "Evolution API (QR Code / Baileys)",
     freeformOutsideWindow: true,
     requiresTemplates: false,
     canManageTemplates: false,

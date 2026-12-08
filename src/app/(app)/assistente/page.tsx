@@ -9,10 +9,8 @@ export default function AssistentePage() {
     <AiAgentView
       agent={state.aiAgent}
       knowledgeSources={state.knowledgeSources}
-      pipelines={state.pipelines}
       isDeveloper={isDeveloper}
       canConfigure={can("ai:configure")}
-      canConfigureRouting={can("ai:routing:configure")}
       canManageKnowledge={can("knowledge:manage")}
       canTest={can("inbox:send")}
       onRefreshState={loadState}

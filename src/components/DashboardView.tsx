@@ -8,7 +8,7 @@ import {
   Headset,
   Kanban,
   Layers,
-  Megaphone,
+  Workflow,
   MessageSquare,
   QrCode,
   RefreshCw,
@@ -29,9 +29,9 @@ interface DashboardViewProps {
   canCreateConversation?: boolean;
   canViewKanban?: boolean;
   canCreateLead?: boolean;
-  canSendBroadcast?: boolean;
+  canCreateAutomation?: boolean;
   canEditChannels?: boolean;
-  onNavigate: (tab: "inbox" | "kanban" | "broadcast" | "ai" | "settings") => void;
+  onNavigate: (tab: "inbox" | "kanban" | "automations" | "ai" | "settings") => void;
   onOpenConversation: (convId: string) => void;
 }
 
@@ -82,7 +82,7 @@ export function DashboardView({
   canCreateConversation = true,
   canViewKanban = true,
   canCreateLead = true,
-  canSendBroadcast = true,
+  canCreateAutomation = true,
   canEditChannels = true,
   onNavigate,
   onOpenConversation,
@@ -94,13 +94,14 @@ export function DashboardView({
   const [dealFilter, setDealFilter] = useState<"all" | "open" | "won" | "lost">("all");
   const [dealSearch, setDealSearch] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [selectedPipelineId, setSelectedPipelineId] = useState<string | undefined>(undefined);
 
-  const fetchDashboard = useCallback(async (targetDays: number, silent = false) => {
+  const fetchDashboard = useCallback(async (targetDays: number, pipeId?: string, silent = false) => {
     if (silent) setRefreshing(true);
     else setLoading(true);
     setError(null);
     try {
-      const data = await apiClient.getDashboard(targetDays);
+      const data = await apiClient.getDashboard(targetDays, pipeId);
       setSummary(data);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Erro ao carregar métricas da dashboard.");
@@ -111,9 +112,16 @@ export function DashboardView({
   }, []);
 
   useEffect(() => {
-    fetchDashboard(days, summary !== null);
+    fetchDashboard(days, selectedPipelineId, summary !== null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [days, organization.id]);
+  }, [days, organization.id, selectedPipelineId]);
+
+  useEffect(() => {
+    if (summary && selectedPipelineId === undefined) {
+      const def = summary.pipelines.find((p) => p.isDefault);
+      if (def) setSelectedPipelineId(def.id);
+    }
+  }, [summary, selectedPipelineId]);
 
   const maxDailyTotal = useMemo(() => {
     if (!summary) return 1;
@@ -161,7 +169,7 @@ export function DashboardView({
           <p className="text-sm font-bold text-red-700">{error}</p>
           <button
             type="button"
-            onClick={() => fetchDashboard(days, false)}
+            onClick={() => fetchDashboard(days, selectedPipelineId, false)}
             className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-[#16A34A] px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
           >
             <RefreshCw className="h-3.5 w-3.5" /> Tentar novamente
@@ -254,7 +262,7 @@ export function DashboardView({
 
             <button
               type="button"
-              onClick={() => fetchDashboard(days, true)}
+              onClick={() => fetchDashboard(days, selectedPipelineId, true)}
               disabled={refreshing}
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
             >
@@ -262,13 +270,13 @@ export function DashboardView({
               Atualizar
             </button>
 
-            {canSendBroadcast ? (
+            {canCreateAutomation ? (
               <button
                 type="button"
-                onClick={() => onNavigate("broadcast")}
+                onClick={() => onNavigate("automations")}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-[#16A34A] px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-[#15803D]"
               >
-                <Megaphone className="h-3.5 w-3.5" /> Novo Disparo
+                <Workflow className="h-3.5 w-3.5" /> Nova automação
               </button>
             ) : canViewInbox ? (
               <button
@@ -325,7 +333,7 @@ export function DashboardView({
                   {formatCurrencyBRL(kpis.wonValueCents ?? 0)}
                 </div>
                 <div className="mt-3 flex items-center justify-between text-[11px] text-slate-500">
-                  <span>{kpis.wonLeadsCount} ganho(s)</span>
+                  <span>{kpis.wonLeadsCount} finalizado(s)</span>
                   <span>{kpis.lostLeadsCount} perdido(s)</span>
                 </div>
               </div>
@@ -655,19 +663,35 @@ export function DashboardView({
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
           {/* Distribuição do Funil */}
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div>
-                <h2 className="text-sm font-bold text-slate-900">Etapas do Funil</h2>
-                <p className="text-xs text-slate-500">{organization.vocabulary.lead}s por coluna</p>
+            <div className="flex flex-col gap-3 border-b border-slate-100 pb-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900">Etapas do Funil</h2>
+                  <p className="text-xs text-slate-500">{organization.vocabulary.lead}s por coluna</p>
+                </div>
+                {canViewKanban && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate("kanban")}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#16A34A] hover:underline"
+                  >
+                    <Kanban className="h-3.5 w-3.5" /> Ver Kanban
+                  </button>
+                )}
               </div>
-              {canViewKanban && (
-                <button
-                  type="button"
-                  onClick={() => onNavigate("kanban")}
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#16A34A] hover:underline"
+              {summary.pipelines.length > 1 && (
+                <select
+                  value={selectedPipelineId ?? ""}
+                  onChange={(e) => setSelectedPipelineId(e.target.value || undefined)}
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 focus:border-[#16A34A] focus:outline-none"
                 >
-                  <Kanban className="h-3.5 w-3.5" /> Ver Kanban
-                </button>
+                  <option value="">Todos os funis</option>
+                  {summary.pipelines.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}{p.isDefault ? " (padrão)" : ""}
+                    </option>
+                  ))}
+                </select>
               )}
             </div>
 
@@ -862,18 +886,22 @@ export function DashboardView({
                             <span
                               className={cn(
                                 "inline-flex items-center rounded-full px-2.5 py-0.5 text-[10px] font-bold",
-                                deal.status === "won"
-                                  ? "bg-emerald-50 text-[#15803D]"
-                                  : deal.status === "lost"
-                                    ? "bg-rose-50 text-rose-700"
-                                    : "bg-sky-50 text-sky-700",
+                                deal.status === "finalized"
+                                  ? "bg-teal-100 text-teal-800"
+                                  : deal.status === "won"
+                                    ? "bg-emerald-50 text-[#15803D]"
+                                    : deal.status === "lost"
+                                      ? "bg-rose-50 text-rose-700"
+                                      : "bg-sky-50 text-sky-700",
                               )}
                             >
-                              {deal.status === "won"
-                                ? "Ganho"
-                                : deal.status === "lost"
-                                  ? "Perdido"
-                                  : "Em andamento"}
+                              {deal.status === "finalized"
+                                ? "Finalizado"
+                                : deal.status === "won"
+                                  ? "Ganho"
+                                  : deal.status === "lost"
+                                    ? "Perdido"
+                                    : "Em andamento"}
                             </span>
                           )}
                         </td>

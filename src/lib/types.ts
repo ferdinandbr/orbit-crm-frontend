@@ -1,71 +1,17 @@
 export type UserRole = "developer" | "admin" | "manager" | "agent" | "viewer";
 export type PresenceStatus = "online" | "busy" | "offline";
-
-/**
- * Eventos do canal de presença em tempo real (serviço socket.io separado).
- * Mantenha coerente com `presence-service/src/types.ts`.
- */
-export interface PresenceUpdateEvent {
-  userId: string;
-  online: boolean;
-}
-export interface PresenceSnapshotEvent {
-  onlineUserIds: string[];
-}
-
-/**
- * Notificação em tempo real (REALTIME-NOTIFICATIONS). Espelha
- * `presence-service/src/types.ts` (`NotificationEvent`). Mantenha os dois lados
- * coerentes.
- */
-export type NotificationType = "assignment" | "no_human_response";
-
-export interface NotificationEvent {
-  id: string;
-  type: NotificationType;
-  conversationId: string | null;
-  contactId: string | null;
-  title: string;
-  body: string;
-  /** ISO timestamp. */
-  createdAt: string;
-}
-
-/** Item persistido (inclui estado de leitura), vindo de `GET /notifications`. */
-export interface NotificationItem extends NotificationEvent {
-  read: boolean;
-}
-
-export interface NotificationsResponse {
-  items: NotificationItem[];
-  unreadCount: number;
-}
 export type RoutingMode = "round_robin" | "manual_queue" | "ai_first";
 export type ChannelProvider = "evolution" | "meta_cloud";
 export type ChannelStatus = "connected" | "scan_qr" | "disconnected" | "error";
+export type EvolutionSecretTtl = "1w" | "1m" | "1y" | "never";
 export type TemplateStatus = "APPROVED" | "PENDING" | "REJECTED";
 export type TemplateCategory = "UTILITY" | "MARKETING" | "AUTHENTICATION";
 export type ConversationStatus = "new_request" | "open" | "resolved";
 export type AssigneeKind = "user" | "ai" | null;
 export type MessageDirection = "inbound" | "outbound" | "internal_note" | "system";
-export type MessageType =
-  | "text"
-  | "template"
-  | "invoice"
-  | "location"
-  | "audio"
-  | "image"
-  | "document";
+export type MessageType = "text" | "template" | "interactive" | "invoice" | "location" | "audio";
 export type DeliveryStatus = "sent" | "delivered" | "read" | "failed";
-export type AssignmentReason =
-  | "claim"
-  | "transfer"
-  | "release"
-  | "routing"
-  | "handoff"
-  | "inatividade_finalizada"
-  | "inatividade_handoff"
-  | "finalizado_humano";
+export type AssignmentReason = "claim" | "transfer" | "release" | "routing" | "handoff";
 
 export interface Organization {
   id: string;
@@ -73,12 +19,6 @@ export interface Organization {
   slug: string;
   niche: string;
   routingMode: RoutingMode;
-  /**
-   * Canal padrão da org (persistido em `settings.defaultChannelId` no backend):
-   * usado para novas conversas iniciadas pelo sistema e como pré-seleção nos
-   * disparos. Não filtra o Inbox. `null` quando não definido.
-   */
-  defaultChannelId: string | null;
   vocabulary: {
     lead: string;
     won: string;
@@ -127,6 +67,15 @@ export interface EvolutionAntiBanConfig {
   warmupEnabled: boolean;
   businessHoursOnly: boolean;
   stopOptOutEnabled: boolean;
+  /** Envio "humanizado" na Evolution: visto -> digitando (proporcional) -> enviar. */
+  humanizeSend?: boolean;
+  /** Marca a última mensagem recebida como lida (visto) antes de responder. */
+  markSeen?: boolean;
+  /** Milissegundos de "digitando" por caractere do texto. */
+  typingMsPerChar?: number;
+  /** Piso/teto da janela de "digitando" (ms). */
+  typingMinMs?: number;
+  typingMaxMs?: number;
 }
 
 export interface ChannelSession {
@@ -136,11 +85,6 @@ export interface ChannelSession {
   displayName: string;
   phoneNumber: string;
   status: ChannelStatus;
-  /**
-   * Estado operacional (ativo/inativo), independente do `status` de CONEXÃO.
-   * Canal inativo não inicia novas conversas nem entra como opção de disparo.
-   */
-  isActive: boolean;
   webhookPathToken: string;
   aiEnabledByDefault: boolean;
   evolutionBaseUrl?: string;
@@ -171,6 +115,32 @@ export interface MetaTemplate {
   footerText?: string;
   metaTemplateId?: string;
   variablesCount: number;
+  buttons?: MetaTemplateButton[];
+}
+
+export interface MetaTemplateButton {
+  type: "QUICK_REPLY" | "URL" | "PHONE_NUMBER" | "COPY_CODE" | "OTHER";
+  text: string;
+}
+
+/** Clique de botão / seleção de lista recebido do WhatsApp (Meta). */
+export interface MessageInteraction {
+  kind: "template_button" | "button_reply" | "list_reply";
+  /** id do botão interativo / da linha da lista, ou payload do botão de template. */
+  id?: string;
+  text: string;
+  /** wamid da mensagem original em que o botão foi clicado. */
+  contextExternalId?: string;
+}
+
+/** Botões / lista enviados numa mensagem interativa (Meta). */
+export interface InteractivePayload {
+  mode: "buttons" | "list";
+  headerText?: string;
+  footerText?: string;
+  /** Texto do botão que abre a lista (modo list). */
+  listButtonText?: string;
+  options: Array<{ id: string; title: string; description?: string }>;
 }
 
 export interface ChannelCapabilities {
@@ -208,10 +178,8 @@ export interface Conversation {
   metaWindowExpiresAt: string | null;
   lastMessagePreview: string;
   lastMessageTime: string;
+  sentimentScore: number;
   tags: string[];
-  deletedAt?: string | null;
-  deletedByUserId?: string | null;
-  deletedByName?: string | null;
 }
 
 export interface AiTurnTrace {
@@ -222,6 +190,7 @@ export interface AiTurnTrace {
   handoffTriggered: boolean;
   handoffTriggerCode?:
     | "G1_EXPLICIT_HUMAN"
+    | "G2_NEGATIVE_SENTIMENT"
     | "G3_LOW_RAG"
     | "G4_STAGE_REQUIRES_HUMAN"
     | "G5_LOW_CONFIDENCE"
@@ -269,13 +238,6 @@ export interface Message {
     invoiceCode?: string;
     invoiceStatus?: "Aguardando pagamento" | "Pago";
     locationAddress?: string;
-    locationLatitude?: number;
-    locationLongitude?: number;
-    locationName?: string;
-    mediaUrl?: string;
-    mediaType?: "image" | "document";
-    mediaFileName?: string;
-    mediaCaption?: string;
     aiTrace?: AiTurnTrace;
     // Áudio transcrito (igual à visualização do WhatsApp)
     audioTranscript?: string;
@@ -283,10 +245,11 @@ export interface Message {
     transcriptionStatus?: "processing" | "done" | "error" | "skipped";
     transcriptionError?: string;
     audioUrl?: string;
+    /** Inbound: clique de botão / seleção de lista. */
+    interaction?: MessageInteraction;
+    /** Outbound: botões/lista de uma mensagem interativa. */
+    interactive?: InteractivePayload;
   };
-  deletedAt?: string | null;
-  deletedByUserId?: string | null;
-  deletedByName?: string | null;
 }
 
 export interface AssignmentEvent {
@@ -304,7 +267,6 @@ export interface Pipeline {
   id: string;
   organizationId: string;
   name: string;
-  objective: string | null;
   isDefault: boolean;
 }
 
@@ -315,11 +277,17 @@ export interface Stage {
   name: string;
   position: number;
   color: string;
-  winProbability: number;
   isWon: boolean;
   isLost: boolean;
+  /** Etapa de finalização (uma por funil, sempre a última). Só ela conta como ganho real. */
+  isFinal: boolean;
+  /** Etapa de perda: exige motivo ao mover para cá. */
+  requireLostReason: boolean;
+  /** A IA pode mover o card para esta etapa (só para frente). */
+  aiCanMove: boolean;
+  /** Motivos cadastrados (além de "Outro", texto livre). */
+  lostReasons: string[];
   requiresHuman: boolean;
-  isEntryStage: boolean;
   requiredFields: string[];
 }
 
@@ -345,12 +313,11 @@ export interface Lead {
   ownerKind: AssigneeKind;
   tags: string[];
   lostReason?: string;
+  /** ISO — quando entrou na etapa de finalização. */
+  finalizedAt?: string | null;
   notes: string;
   tasks: LeadTask[];
   createdAtLabel: string;
-  deletedAt?: string | null;
-  deletedByUserId?: string | null;
-  deletedByName?: string | null;
 }
 
 export interface AiAgentConfig {
@@ -365,6 +332,7 @@ export interface AiAgentConfig {
   isActive: boolean;
   handoffRules: {
     explicitHumanRequest: boolean;
+    negativeSentimentThreshold: number;
     lowRagConfidenceHandoff: boolean;
     stageRequiresHuman: boolean;
   };
@@ -372,39 +340,7 @@ export interface AiAgentConfig {
   mcpToolsEnabled: string[];
   monthlyBudgetCents: number;
   spentCents: number;
-  /** Funil onde a IA atua. A IA só é acionada para leads neste funil. */
-  defaultPipelineId: string | null;
-  /** Política de finalização por inatividade do cliente. */
-  inactivityPolicy: InactivityPolicy;
 }
-
-/** Ação tomada quando o cliente fica em silêncio além do tempo configurado. */
-export type InactivityAction = "handoff" | "close";
-
-/** Política de finalização por inatividade, configurada por agente. */
-export interface InactivityPolicy {
-  enabled: boolean;
-  /** Minutos de silêncio até acionar. Faixa válida: 10..1440. */
-  timeoutMinutes: number;
-  onTimeout: InactivityAction;
-  /** Mensagem de encerramento (modo close). Vazio = usa o texto padrão. */
-  closingMessage: string;
-}
-
-/** Limites da política de inatividade (validados também no backend). */
-export const INACTIVITY_TIMEOUT_MIN = 10;
-export const INACTIVITY_TIMEOUT_MAX = 1440;
-
-/** Texto padrão usado quando `closingMessage` está vazio. */
-export const DEFAULT_INACTIVITY_CLOSING_MESSAGE =
-  "Como não tivemos retorno por aqui, estou encerrando este atendimento. Qualquer coisa, é só chamar que retomamos.";
-
-export const DEFAULT_INACTIVITY_POLICY: InactivityPolicy = {
-  enabled: false,
-  timeoutMinutes: 60,
-  onTimeout: "handoff",
-  closingMessage: "",
-};
 
 export interface KnowledgeSource {
   id: string;
@@ -468,6 +404,214 @@ export interface BroadcastCampaign {
   createdAtLabel: string;
 }
 
+// ─── AUTOMAÇÕES ──────────────────────────────────────────
+
+export type AutomationStatus = "draft" | "active" | "paused" | "archived";
+export type AutomationTriggerType =
+  | "manual"
+  | "contact_created"
+  | "tag_added"
+  | "stage_changed"
+  | "lead_created"
+  | "message_received";
+export type AutomationStepType =
+  | "event"
+  | "wait"
+  | "wait_for_reply"
+  | "condition"
+  | "send_message"
+  | "send_buttons"
+  | "move_stage"
+  | "add_tag"
+  | "assign_user"
+  | "ai_agent"
+  // Etapa 2
+  | "ab_split"
+  | "wait_until"
+  | "remove_tag"
+  | "update_contact"
+  | "create_deal"
+  | "set_lead_status"
+  | "close_conversation"
+  | "set_ai"
+  | "internal_note"
+  | "notify_user"
+  | "http_request"
+  | "start_automation"
+  | "end";
+export type AutomationSessionStatus = "running" | "waiting" | "completed" | "cancelled" | "error";
+/** Audiência interna: todos os contatos ou contatos que atendem aos filtros. */
+export type AutomationAudienceType = "all_contacts" | "filter";
+
+/**
+ * Filtros da audiência. Dentro de cada filtro, os valores escolhidos são
+ * alternativos (OU); filtros diferentes se somam (E). Contatos bloqueados
+ * (opt-out) nunca entram.
+ */
+export interface AutomationAudienceFilter {
+  /** Negócio do contato em um destes funis. */
+  pipelineIds?: string[];
+  /** Negócio do contato em uma destas etapas. */
+  stageIds?: string[];
+  /** Status do negócio. */
+  leadStatus?: ("open" | "won" | "lost" | "finalized")[];
+  /** Responsável pelo negócio. */
+  ownerUserIds?: string[];
+  /** Tags (do contato ou de alguma conversa dele). */
+  tags?: string[];
+  /** "any" = tem alguma das tags; "all" = tem todas. */
+  tagsMatch?: "any" | "all";
+  /** Não tem nenhuma destas tags. */
+  excludeTags?: string[];
+  /** Tem conversa em um destes canais. */
+  channelIds?: string[];
+}
+
+export interface AutomationAudience {
+  type: AutomationAudienceType;
+  filter?: AutomationAudienceFilter;
+  estimatedCount?: number;
+}
+
+/**
+ * Configuração do gatilho (`triggerConfig`). Listas vazias = qualquer valor.
+ *  - manual            ao ativar, entra quem está na audiência (uma vez por contato)
+ *  - contact_created   channelIds
+ *  - tag_added         tags
+ *  - stage_changed     pipelineIds, stageIds
+ *  - lead_created      pipelineIds, stageIds
+ *  - message_received  channelIds, keywords, matchType, onlyNewConversation
+ */
+export interface AutomationTriggerConfig {
+  channelIds?: string[];
+  tags?: string[];
+  pipelineIds?: string[];
+  stageIds?: string[];
+  keywords?: string;
+  matchType?: "contains" | "exact";
+  onlyNewConversation?: boolean;
+  /** "after_finish" (padrão): pode entrar de novo depois de terminar; "never": uma vez por contato. */
+  reentry?: "after_finish" | "never";
+}
+
+/**
+ * Saída nomeada de um passo. `handle` identifica a saída no editor e no executor:
+ *  - "yes" | "no"                 condição / agente IA
+ *  - "next" | "failed"            enviar mensagem (sem aguardar interação)
+ *  - "btn:<id>"                   clique em botão (template ou interativo)
+ *  - "replied"                    respondeu com texto livre
+ *  - "read_no_reply"              leu e não interagiu (ao fim do tempo limite)
+ *  - "delivered_not_read"         entregue e não lida (ao fim do tempo limite)
+ *  - "not_delivered"              não entregue (ao fim do tempo limite)
+ *  - "no_interaction"             sem interação (qualquer resultado acima não ligado)
+ *  - "route:<id>"                 aguardar resposta: grupo de palavras-chave
+ *  - "any" | "no_reply"           aguardar resposta: outra resposta / sem resposta
+ *  - "rule:<id>" | "else"         condição (switch): regra que casou / caso contrário
+ *  - "variant:<id>"               teste A/B
+ *  - "success"                    webhook HTTP com resposta 2xx (falha usa "failed")
+ */
+export interface AutomationStepBranch {
+  handle: string;
+  label: string;
+  nextStepId: string | null;
+}
+
+export interface AutomationStep {
+  id: string;
+  automationId: string;
+  type: AutomationStepType;
+  label: string;
+  position: number;
+  positionX: number;
+  positionY: number;
+  config: Record<string, unknown>;
+  nextStepId: string | null;
+  branches: AutomationStepBranch[];
+}
+
+export interface Automation {
+  id: string;
+  organizationId: string;
+  name: string;
+  description: string;
+  status: AutomationStatus;
+  triggerType: AutomationTriggerType;
+  triggerConfig: AutomationTriggerConfig;
+  audience: AutomationAudience;
+  channelSessionId: string | null;
+  steps: AutomationStep[];
+  sessionsCount?: number;
+  activeSessionsCount?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AutomationSessionLog {
+  id: string;
+  stepId: string | null;
+  stepType: string;
+  action: string;
+  result: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface AutomationSession {
+  id: string;
+  automationId: string;
+  contactId: string;
+  conversationId: string | null;
+  currentStepId: string | null;
+  status: AutomationSessionStatus;
+  context: Record<string, unknown>;
+  waitUntil: string | null;
+  error: string | null;
+  startedAt: string;
+  completedAt: string | null;
+  logs?: AutomationSessionLog[];
+}
+
+export interface AppNotification {
+  id: string;
+  organizationId: string;
+  userId: string;
+  type: string;
+  title: string;
+  body: string;
+  conversationId: string | null;
+  automationId: string | null;
+  read: boolean;
+  createdAt: string;
+}
+
+/** Linha do painel de sessões. */
+export interface AutomationSessionListItem {
+  id: string;
+  automationId: string;
+  contactId: string;
+  contactName: string;
+  contactPhone: string;
+  conversationId: string | null;
+  currentStepId: string | null;
+  status: AutomationSessionStatus;
+  /** Gatilho que colocou o contato no fluxo (manual, tag_added, ...). */
+  trigger: string | null;
+  waitUntil: string | null;
+  error: string | null;
+  startedAt: string;
+  completedAt: string | null;
+  lastActivityAt: string;
+}
+
+export interface AutomationSessionsPage {
+  items: AutomationSessionListItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  counts: Record<AutomationSessionStatus, number>;
+  /** Contatos ativos (em execução/aguardando) por etapa. */
+  stepCounts: Record<string, number>;
+}
+
 export interface TenantStateResponse {
   dbMode: "postgres";
   organizations: Organization[];
@@ -489,11 +633,14 @@ export interface TenantStateResponse {
   knowledgeSources: KnowledgeSource[];
   quickReplies: QuickReply[];
   broadcastCampaigns: BroadcastCampaign[];
+  automations: Automation[];
+  notifications: AppNotification[];
 }
 
 export interface DashboardSummary {
   canViewFinancials: boolean;
   roleSlug: string;
+  pipelines: Array<{ id: string; name: string; isDefault: boolean }>;
   myMetrics: {
     myAssignedConversationsCount: number;
     myResolvedConversationsCount: number;
@@ -516,6 +663,7 @@ export interface DashboardSummary {
     newRequestsCount: number;
     resolvedConversationsCount: number;
     aiActiveConversationsCount: number;
+    averageSentimentPercent: number;
   };
   dailyActivity: Array<{
     date: string;
@@ -551,7 +699,7 @@ export interface DashboardSummary {
     stageName: string;
     stageColor: string;
     valueCents: number | null;
-    status: "won" | "lost" | "open";
+    status: "finalized" | "won" | "lost" | "open";
     createdAtLabel: string;
     conversationId: string | null;
   }>;
@@ -566,6 +714,7 @@ export interface AgentTurnResult {
   moveToStageId?: string;
   moveToStageName?: string;
   tagsToAdd: string[];
+  sentimentScore: number;
   trace: AiTurnTrace;
 }
 

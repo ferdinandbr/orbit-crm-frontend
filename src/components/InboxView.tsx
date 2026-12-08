@@ -1,13 +1,11 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useMemo, useState } from "react";
 import {
   AlertCircle,
   Bot,
-  Check,
   CheckCheck,
   CheckSquare,
-  Image as ImageIcon,
   Clock,
   FileText,
   Loader2,
@@ -15,8 +13,6 @@ import {
   MapPin,
   MessageSquare,
   Mic,
-  MoreVertical,
-  Pencil,
   Plus,
   QrCode,
   Search,
@@ -32,6 +28,7 @@ import {
   Zap,
 } from "lucide-react";
 import { AudioBubblePlayer } from "@/components/AudioBubblePlayer";
+import { FinalMoveConfirmModal, LostReasonModal } from "@/components/KanbanModals";
 import { apiClient } from "@/lib/api-client";
 import { getChannelCapabilities } from "@/lib/channel-capabilities";
 import type {
@@ -41,10 +38,8 @@ import type {
   Conversation,
   ConversationStatus,
   Lead,
-  LeadTask,
   Message,
   MetaTemplate,
-  Pipeline,
   QuickReply,
   Stage,
   TeamMember,
@@ -97,6 +92,8 @@ function ContactAvatar({
 
 interface InboxViewProps {
   vocabularyLead: string;
+  /** Rótulo de "perdido" da organização (ex.: "Perdido"). */
+  vocabularyLost?: string;
   currentUser: TeamMember;
   members: TeamMember[];
   channels: ChannelSession[];
@@ -106,7 +103,6 @@ interface InboxViewProps {
   assignmentEvents: AssignmentEvent[];
   leads: Lead[];
   stages: Stage[];
-  pipelines: Pipeline[];
   aiAgent: AiAgentConfig | undefined;
   quickReplies: QuickReply[];
   selectedConversationId: string | null;
@@ -119,10 +115,6 @@ interface InboxViewProps {
   canViewLeads?: boolean;
   canEditLeads?: boolean;
   canMoveLeads?: boolean;
-  canViewTasks?: boolean;
-  canCreateTasks?: boolean;
-  canEditTasks?: boolean;
-  canDeleteTasks?: boolean;
   onSelectConversation: (id: string | null) => void;
   onOpenKanban: () => void;
   onRefreshState: () => Promise<void>;
@@ -131,6 +123,7 @@ interface InboxViewProps {
 
 export function InboxView({
   vocabularyLead,
+  vocabularyLost = "Perdido",
   currentUser,
   members,
   channels,
@@ -140,7 +133,6 @@ export function InboxView({
   assignmentEvents,
   leads,
   stages,
-  pipelines,
   aiAgent,
   quickReplies,
   selectedConversationId,
@@ -153,22 +145,57 @@ export function InboxView({
   canViewLeads = true,
   canEditLeads = true,
   canMoveLeads = true,
-  canViewTasks = true,
-  canCreateTasks = true,
-  canEditTasks = true,
-  canDeleteTasks = true,
   onSelectConversation,
   onOpenKanban,
   onRefreshState,
   onNotify,
 }: InboxViewProps) {
   const [searchQuery, setSearchQuery] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"all" | "new_request" | "open" | "ai" | "resolved">("open");
+  // Mudança de etapa pelo painel do negócio: mesmas regras do Kanban
+  // (confirmação para finalizar, motivo obrigatório na perda).
+  const [pendingStageMove, setPendingStageMove] = useState<{
+    lead: Lead;
+    target: Stage;
+    step: "finalize" | "reason";
+  } | null>(null);
+  const [movingStage, setMovingStage] = useState(false);
+
+  const moveActiveLead = async (lead: Lead, target: Stage, lostReason?: string) => {
+    setMovingStage(true);
+    try {
+      await apiClient.moveLeadStage(lead.id, target.id, currentUser.name, lostReason);
+      setPendingStageMove(null);
+      await onRefreshState();
+      onNotify(target.isFinal ? "Negócio finalizado." : "Etapa do funil atualizada.");
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "Erro ao mover o negócio.");
+    } finally {
+      setMovingStage(false);
+    }
+  };
+
+  const continueStageMove = (lead: Lead, target: Stage) => {
+    if (target.isLost && target.requireLostReason) {
+      setPendingStageMove({ lead, target, step: "reason" });
+      return;
+    }
+    void moveActiveLead(lead, target);
+  };
+
+  const requestStageMove = (lead: Lead, targetStageId: string) => {
+    const target = stages.find((st) => st.id === targetStageId);
+    if (!target || target.id === lead.stageId) return;
+    if (target.isFinal) {
+      setPendingStageMove({ lead, target, step: "finalize" });
+      return;
+    }
+    continueStageMove(lead, target);
+  };
+  const [statusFilter, setStatusFilter] = useState<"all" | "new_request" | "open" | "ai" | "resolved">("all");
   const [channelFilter, setChannelFilter] = useState<"all" | "evolution" | "meta_cloud">("all");
   const [composerMode, setComposerMode] = useState<"whatsapp" | "internal_note">("whatsapp");
   const [draftText, setDraftText] = useState("");
   const [showActionsMenu, setShowActionsMenu] = useState(false);
-  const [showConvActionsMenu, setShowConvActionsMenu] = useState(false);
   const [showTransferMenu, setShowTransferMenu] = useState(false);
 
   // Modais reais
@@ -194,46 +221,6 @@ export function InboxView({
   const [showLocationModal, setShowLocationModal] = useState(false);
   const [locAddress, setLocAddress] = useState("");
   const [locCaption, setLocCaption] = useState("");
-  const [locLat, setLocLat] = useState("");
-  const [locLng, setLocLng] = useState("");
-  const [locGeoLoading, setLocGeoLoading] = useState(false);
-
-  // Modais de exclusão (soft delete)
-  const [showDeleteConvModal, setShowDeleteConvModal] = useState(false);
-  const [isDeletingConv, setIsDeletingConv] = useState(false);
-  const [deleteTargetMessage, setDeleteTargetMessage] = useState<Message | null>(null);
-  const [isDeletingMessage, setIsDeletingMessage] = useState(false);
-
-  const handleConfirmDeleteConversation = async () => {
-    if (!activeConv) return;
-    setIsDeletingConv(true);
-    try {
-      await apiClient.deleteConversation(activeConv.id);
-      onSelectConversation(null);
-      await onRefreshState();
-      onNotify("Conversa excluída com sucesso.");
-      setShowDeleteConvModal(false);
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : "Erro ao excluir conversa.");
-    } finally {
-      setIsDeletingConv(false);
-    }
-  };
-
-  const handleConfirmDeleteMessage = async () => {
-    if (!activeConv || !deleteTargetMessage) return;
-    setIsDeletingMessage(true);
-    try {
-      await apiClient.deleteMessage(activeConv.id, deleteTargetMessage.id);
-      await onRefreshState();
-      onNotify("Mensagem excluída com sucesso.");
-      setDeleteTargetMessage(null);
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : "Erro ao excluir mensagem.");
-    } finally {
-      setIsDeletingMessage(false);
-    }
-  };
 
   const [showQuickReplyModal, setShowQuickReplyModal] = useState(false);
   const [qrShortcut, setQrShortcut] = useState("");
@@ -246,14 +233,6 @@ export function InboxView({
   const [editingValue, setEditingValue] = useState(false);
   const [valueInput, setValueInput] = useState("");
 
-  // Fluididade & Estados otimistas
-  const [optimisticMessages, setOptimisticMessages] = useState<Message[]>([]);
-  const [isSendingMessage, setIsSendingMessage] = useState(false);
-  const [localTasks, setLocalTasks] = useState<LeadTask[]>([]);
-  const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
-  const [editingTaskTitle, setEditingTaskTitle] = useState("");
-  const messagesEndRef = useRef<HTMLDivElement>(null);
-
   const newRequestsCount = useMemo(
     () => conversations.filter((c) => c.status === "new_request").length,
     [conversations],
@@ -264,32 +243,24 @@ export function InboxView({
   );
 
   const filteredConversations = useMemo(() => {
-    // Prioridade de exibição: Novas no topo, depois as ativas (abertas/IA) e as
-    // finalizadas por último. `conversations` já vem por recência (lastMessageAt
-    // desc) do backend, e o sort é estável — então a recência é preservada dentro
-    // de cada grupo.
-    const rank = (c: (typeof conversations)[number]) =>
-      c.status === "new_request" ? 0 : c.status === "resolved" ? 2 : 1;
-    return conversations
-      .filter((conv) => {
-        if (channelFilter !== "all" && conv.provider !== channelFilter) return false;
-        if (statusFilter === "new_request" && conv.status !== "new_request") return false;
-        if (statusFilter === "open" && conv.status !== "open") return false;
-        if (statusFilter === "ai" && (conv.assigneeKind !== "ai" || conv.status === "resolved")) return false;
-        if (statusFilter === "resolved" && conv.status !== "resolved") return false;
+    return conversations.filter((conv) => {
+      if (channelFilter !== "all" && conv.provider !== channelFilter) return false;
+      if (statusFilter === "new_request" && conv.status !== "new_request") return false;
+      if (statusFilter === "open" && conv.status !== "open") return false;
+      if (statusFilter === "ai" && (conv.assigneeKind !== "ai" || conv.status === "resolved")) return false;
+      if (statusFilter === "resolved" && conv.status !== "resolved") return false;
 
-        if (searchQuery.trim()) {
-          const q = searchQuery.toLowerCase();
-          const match =
-            conv.contactName.toLowerCase().includes(q) ||
-            conv.contactPhone.toLowerCase().includes(q) ||
-            conv.lastMessagePreview.toLowerCase().includes(q) ||
-            conv.contactCompany.toLowerCase().includes(q);
-          if (!match) return false;
-        }
-        return true;
-      })
-      .sort((a, b) => rank(a) - rank(b));
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase();
+        const match =
+          conv.contactName.toLowerCase().includes(q) ||
+          conv.contactPhone.toLowerCase().includes(q) ||
+          conv.lastMessagePreview.toLowerCase().includes(q) ||
+          conv.contactCompany.toLowerCase().includes(q);
+        if (!match) return false;
+      }
+      return true;
+    });
   }, [conversations, channelFilter, statusFilter, searchQuery]);
 
   const activeConv = useMemo(() => {
@@ -311,40 +282,19 @@ export function InboxView({
     ? activeConv.provider === "evolution" || isMetaWindowOpen(activeConv.metaWindowExpiresAt)
     : true;
 
-  const activeLead = useMemo(
-    () => leads.find((l) => l.conversationId === activeConv?.id) ?? null,
-    [leads, activeConv],
+  const activeMessages = useMemo(
+    () => messages.filter((m) => m.conversationId === activeConv?.id),
+    [messages, activeConv],
   );
 
-  // Funil + etapa atuais do negócio vinculado à conversa (mostrado no inbox).
-  const activeFunnel = useMemo(() => {
-    if (!activeLead) return null;
-    const stage = stages.find((s) => s.id === activeLead.stageId) ?? null;
-    const pipeline = pipelines.find((p) => p.id === activeLead.pipelineId) ?? null;
-    if (!pipeline && !stage) return null;
-    return { pipelineName: pipeline?.name ?? "Funil", stageName: stage?.name ?? "—", stageColor: stage?.color ?? "#64748B" };
-  }, [activeLead, stages, pipelines]);
-
-  useEffect(() => {
-    if (activeLead) {
-      setLocalTasks(activeLead.tasks || []);
-    } else {
-      setLocalTasks([]);
-    }
-  }, [activeLead?.id, activeLead?.tasks]);
-
-  const activeMessages = useMemo(() => {
-    const fromServer = messages.filter((m) => m.conversationId === activeConv?.id);
-    const serverBodies = new Set(fromServer.map((m) => `${m.direction}:${m.body}`));
-    const pending = optimisticMessages.filter(
-      (m) => m.conversationId === activeConv?.id && !serverBodies.has(`${m.direction}:${m.body}`),
-    );
-    return [...fromServer, ...pending];
-  }, [messages, activeConv, optimisticMessages]);
-
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [activeMessages.length]);
+  const activeLead = useMemo(
+    // Card da conversa: o mais recente que não está finalizado (finalizados ficam intactos).
+    () =>
+      leads.find(
+        (l) => l.conversationId === activeConv?.id && !stages.find((st) => st.id === l.stageId)?.isFinal,
+      ) ?? null,
+    [leads, stages, activeConv],
+  );
 
   const activeEvents = useMemo(
     () => assignmentEvents.filter((ev) => ev.conversationId === activeConv?.id),
@@ -383,252 +333,30 @@ export function InboxView({
 
   const handleSend = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (!activeConv || !draftText.trim() || isSendingMessage) return;
+    if (!activeConv || !draftText.trim()) return;
     if (composerMode === "whatsapp" && activeCapabilities?.requiresTemplates && !metaWindowOpen) {
       setShowTemplateModal(true);
       return;
     }
 
-    const textToSend = draftText.trim();
-    const mode = composerMode;
-    const tempId = `temp-${Date.now()}`;
-    const optimisticMsg: Message = {
-      id: tempId,
-      organizationId: activeConv.organizationId,
-      conversationId: activeConv.id,
-      direction: mode === "internal_note" ? "internal_note" : "outbound",
-      senderKind: "agent",
-      senderName: currentUser.name,
-      messageType: "text",
-      body: textToSend,
-      timestampLabel: "Enviando...",
-      deliveryStatus: "sending" as any,
-    };
-
-    setDraftText("");
-    setOptimisticMessages((prev) => [...prev, optimisticMsg]);
-    setIsSendingMessage(true);
-
     try {
       await apiClient.sendMessage(activeConv.id, {
-        body: textToSend,
-        direction: mode === "internal_note" ? "internal_note" : "outbound",
+        body: draftText.trim(),
+        direction: composerMode === "internal_note" ? "internal_note" : "outbound",
         messageType: "text",
         senderKind: "agent",
         senderName: currentUser.name,
       });
+      setDraftText("");
       await onRefreshState();
-      setOptimisticMessages((prev) => prev.filter((m) => m.id !== tempId));
     } catch (err) {
-      setDraftText(textToSend);
-      setOptimisticMessages((prev) => prev.filter((m) => m.id !== tempId));
       onNotify(err instanceof Error ? err.message : "Erro ao enviar mensagem");
-    } finally {
-      setIsSendingMessage(false);
-    }
-  };
-
-  // ----- Envio de mídia (imagem/documento) e áudio para o WhatsApp do cliente -----
-  const imageInputRef = useRef<HTMLInputElement>(null);
-  const docInputRef = useRef<HTMLInputElement>(null);
-  const audioRecorderRef = useRef<MediaRecorder | null>(null);
-  const audioChunksRef = useRef<Blob[]>([]);
-  const [isRecordingAudio, setIsRecordingAudio] = useState(false);
-  // Pré-visualização de mídia antes de enviar (permite adicionar legenda ou cancelar).
-  const [mediaPreview, setMediaPreview] = useState<{
-    dataUrl: string;
-    mediaType: "image" | "document";
-    fileName: string;
-    caption: string;
-  } | null>(null);
-
-  const readAsDataUrl = (file: Blob): Promise<string> =>
-    new Promise((resolve, reject) => {
-      const r = new FileReader();
-      r.onload = () => resolve(String(r.result));
-      r.onerror = () => reject(new Error("Falha ao ler o arquivo."));
-      r.readAsDataURL(file);
-    });
-
-  // Abre o preview ao escolher um arquivo (não envia direto).
-  const openMediaPreview = async (file: File, mediaType: "image" | "document") => {
-    if (file.size > 16 * 1024 * 1024) {
-      onNotify("Arquivo muito grande (máximo 16 MB).");
-      return;
-    }
-    try {
-      const dataUrl = await readAsDataUrl(file);
-      setMediaPreview({ dataUrl, mediaType, fileName: file.name, caption: "" });
-    } catch {
-      onNotify("Não foi possível ler o arquivo.");
-    }
-  };
-
-  // Confirma o envio da mídia com a legenda informada (com bolha otimista "Enviando...").
-  const confirmSendMedia = async () => {
-    if (!activeConv || !mediaPreview) return;
-    const { dataUrl, mediaType, fileName, caption } = mediaPreview;
-    const tempId = `temp-media-${Date.now()}`;
-    const optimistic: Message = {
-      id: tempId,
-      organizationId: activeConv.organizationId,
-      conversationId: activeConv.id,
-      direction: "outbound",
-      senderKind: "agent",
-      senderName: currentUser.name,
-      messageType: mediaType,
-      body: mediaType === "image" ? caption.trim() || "Imagem" : fileName,
-      timestampLabel: "Enviando...",
-      deliveryStatus: "sending" as Message["deliveryStatus"],
-      metadata: { mediaUrl: dataUrl, mediaType, mediaFileName: fileName, mediaCaption: caption.trim() || undefined },
-    };
-    setMediaPreview(null);
-    setOptimisticMessages((prev) => [...prev, optimistic]);
-    setIsSendingMessage(true);
-    try {
-      await apiClient.sendMessage(activeConv.id, {
-        body: mediaType === "image" ? caption.trim() || "Imagem" : fileName,
-        direction: "outbound",
-        messageType: mediaType,
-        senderKind: "agent",
-        senderName: currentUser.name,
-        metadata: {
-          mediaUrl: dataUrl,
-          mediaType,
-          mediaFileName: fileName,
-          mediaCaption: caption.trim() || undefined,
-        },
-      });
-      await onRefreshState();
-      setOptimisticMessages((prev) => prev.filter((m) => m.id !== tempId));
-    } catch (err) {
-      setOptimisticMessages((prev) => prev.filter((m) => m.id !== tempId));
-      onNotify(err instanceof Error ? err.message : "Erro ao enviar arquivo.");
-    } finally {
-      setIsSendingMessage(false);
-    }
-  };
-
-  const startAudioRecording = async () => {
-    if (!activeConv) return;
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mr = new MediaRecorder(stream);
-      audioChunksRef.current = [];
-      mr.ondataavailable = (ev) => {
-        if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
-      };
-      mr.onstop = async () => {
-        stream.getTracks().forEach((t) => t.stop());
-        const blob = new Blob(audioChunksRef.current, { type: mr.mimeType || "audio/webm" });
-        setIsSendingMessage(true);
-        try {
-          const dataUrl = await readAsDataUrl(blob);
-          await apiClient.sendMessage(activeConv.id, {
-            body: "Áudio",
-            direction: "outbound",
-            messageType: "audio",
-            senderKind: "agent",
-            senderName: currentUser.name,
-            metadata: { audioUrl: dataUrl },
-          });
-          await onRefreshState();
-        } catch (err) {
-          onNotify(err instanceof Error ? err.message : "Erro ao enviar áudio.");
-        } finally {
-          setIsSendingMessage(false);
-        }
-      };
-      mr.start();
-      audioRecorderRef.current = mr;
-      setIsRecordingAudio(true);
-    } catch {
-      onNotify("Não foi possível acessar o microfone.");
-    }
-  };
-
-  const stopAudioRecording = () => {
-    audioRecorderRef.current?.stop();
-    audioRecorderRef.current = null;
-    setIsRecordingAudio(false);
-  };
-
-  const handleToggleTask = async (taskId: string) => {
-    if (!activeLead || !canEditTasks) return;
-    const nextTasks = localTasks.map((t) =>
-      t.id === taskId ? { ...t, done: !t.done } : t,
-    );
-    setLocalTasks(nextTasks);
-    try {
-      await apiClient.patchLead(activeLead.id, { tasks: nextTasks });
-      await onRefreshState();
-    } catch (err) {
-      setLocalTasks(activeLead.tasks || []);
-      onNotify(err instanceof Error ? err.message : "Erro ao atualizar tarefa.");
-    }
-  };
-
-  const handleAddTask = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeLead || !canCreateTasks || !newTaskTitle.trim()) return;
-    const newTask: LeadTask = {
-      id: crypto.randomUUID(),
-      title: newTaskTitle.trim(),
-      done: false,
-      dueDate: new Date().toLocaleDateString("pt-BR"),
-    };
-    const nextTasks = [...localTasks, newTask];
-    setLocalTasks(nextTasks);
-    setNewTaskTitle("");
-    try {
-      await apiClient.patchLead(activeLead.id, { tasks: nextTasks });
-      await onRefreshState();
-      onNotify("Tarefa adicionada.");
-    } catch (err) {
-      setLocalTasks(activeLead.tasks || []);
-      onNotify(err instanceof Error ? err.message : "Erro ao adicionar tarefa.");
-    }
-  };
-
-  const handleSaveEditTask = async (taskId: string) => {
-    if (!activeLead || !canEditTasks || !editingTaskTitle.trim()) {
-      setEditingTaskId(null);
-      return;
-    }
-    const nextTasks = localTasks.map((t) =>
-      t.id === taskId ? { ...t, title: editingTaskTitle.trim() } : t,
-    );
-    setLocalTasks(nextTasks);
-    setEditingTaskId(null);
-    try {
-      await apiClient.patchLead(activeLead.id, { tasks: nextTasks });
-      await onRefreshState();
-      onNotify("Tarefa atualizada.");
-    } catch (err) {
-      setLocalTasks(activeLead.tasks || []);
-      onNotify(err instanceof Error ? err.message : "Erro ao salvar tarefa.");
-    }
-  };
-
-  const handleDeleteTask = async (taskId: string) => {
-    if (!activeLead || !canDeleteTasks) return;
-    const nextTasks = localTasks.filter((t) => t.id !== taskId);
-    setLocalTasks(nextTasks);
-    try {
-      await apiClient.patchLead(activeLead.id, { tasks: nextTasks });
-      await onRefreshState();
-      onNotify("Tarefa removida.");
-    } catch (err) {
-      setLocalTasks(activeLead.tasks || []);
-      onNotify(err instanceof Error ? err.message : "Erro ao remover tarefa.");
     }
   };
 
   const handleCreateConversation = async (e: React.FormEvent) => {
     e.preventDefault();
-    // Canal inativo não inicia novas conversas (AC4): só canais ativos são opção.
-    const activeChannels = channels.filter((ch) => ch.isActive);
-    const targetChannelId = ncChannelId || activeChannels[0]?.id;
+    const targetChannelId = ncChannelId || channels[0]?.id;
     if (!targetChannelId || !ncName.trim() || !ncPhone.trim()) return;
     setNcCreating(true);
     try {
@@ -779,6 +507,18 @@ export function InboxView({
           <div className="mt-3 flex flex-wrap gap-1.5">
             <button
               type="button"
+              onClick={() => setStatusFilter("all")}
+              className={cn(
+                "inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold transition",
+                statusFilter === "all"
+                  ? "bg-emerald-100 text-emerald-800 ring-1 ring-emerald-300"
+                  : "bg-slate-100 text-slate-600 hover:bg-slate-200/70",
+              )}
+            >
+              Todas
+            </button>
+            <button
+              type="button"
               onClick={() => setStatusFilter("new_request")}
               className={cn(
                 "relative inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold transition",
@@ -814,18 +554,6 @@ export function InboxView({
             >
               <Bot className="h-3 w-3" />
               IA ({aiCount})
-            </button>
-            <button
-              type="button"
-              onClick={() => setStatusFilter("all")}
-              className={cn(
-                "inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold transition",
-                statusFilter === "all"
-                  ? "bg-emerald-100 text-emerald-800 ring-1 ring-emerald-300"
-                  : "bg-slate-100 text-slate-600 hover:bg-slate-200/70",
-              )}
-            >
-              Todas
             </button>
             <button
               type="button"
@@ -996,12 +724,6 @@ export function InboxView({
                 <p className="text-xs text-slate-500">
                   {activeConv.contactPhone} · {activeChannel?.displayName ?? "Canal WhatsApp"}
                 </p>
-                {activeFunnel && (
-                  <span className="mt-1 inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
-                    <span className="h-2 w-2 rounded-full" style={{ backgroundColor: activeFunnel.stageColor }} />
-                    {activeFunnel.pipelineName} · {activeFunnel.stageName}
-                  </span>
-                )}
               </div>
             </div>
 
@@ -1102,55 +824,35 @@ export function InboxView({
                 </div>
               )}
 
-              {(canSend || canDeleteConversation) && (
-                <div className="relative">
-                  <button
-                    type="button"
-                    onClick={() => setShowConvActionsMenu((v) => !v)}
-                    title="Mais ações"
-                    className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-500 hover:bg-slate-50"
-                  >
-                    <MoreVertical className="h-4 w-4" />
-                  </button>
-                  {showConvActionsMenu && (
-                    <>
-                      <div className="fixed inset-0 z-20" onClick={() => setShowConvActionsMenu(false)} />
-                      <div className="absolute right-0 z-30 mt-1.5 w-52 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg">
-                        {canSend && (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              setShowConvActionsMenu(false);
-                              if (activeConv.status === "resolved") {
-                                await apiClient.patchConversation(activeConv.id, { status: "open" });
-                              } else {
-                                await apiClient.finalizeConversation(activeConv.id);
-                              }
-                              await onRefreshState();
-                            }}
-                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-100"
-                          >
-                            <Check className="h-3.5 w-3.5 text-emerald-600" />
-                            {activeConv.status === "resolved" ? "Reabrir conversa" : "Finalizar atendimento"}
-                          </button>
-                        )}
-                        {canDeleteConversation && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setShowConvActionsMenu(false);
-                              setShowDeleteConvModal(true);
-                            }}
-                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-red-600 hover:bg-red-50"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            Excluir conversa
-                          </button>
-                        )}
-                      </div>
-                    </>
-                  )}
-                </div>
+              {canSend && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await apiClient.patchConversation(activeConv.id, {
+                      status: activeConv.status === "resolved" ? "open" : "resolved",
+                    });
+                    await onRefreshState();
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  {activeConv.status === "resolved" ? "Reabrir" : "Resolver"}
+                </button>
+              )}
+
+              {canDeleteConversation && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await apiClient.deleteConversation(activeConv.id);
+                    onSelectConversation(null);
+                    await onRefreshState();
+                    onNotify("Conversa excluída.");
+                  }}
+                  title="Excluir conversa"
+                  className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
               )}
             </div>
           </header>
@@ -1184,25 +886,13 @@ export function InboxView({
 
               if (msg.direction === "internal_note") {
                 return (
-                  <div key={msg.id} className="group flex justify-center">
+                  <div key={msg.id} className="flex justify-center">
                     <div className="w-full max-w-lg rounded-xl border border-amber-300 bg-amber-50/95 px-4 py-2.5 shadow-sm">
                       <div className="flex items-center justify-between text-[11px] font-semibold text-amber-800">
                         <span className="inline-flex items-center gap-1">
                           <Lock className="h-3 w-3" /> Nota Interna · {msg.senderName}
                         </span>
-                        <div className="flex items-center gap-2">
-                          <span>{msg.timestampLabel}</span>
-                          {canDeleteConversation && (
-                            <button
-                              type="button"
-                              onClick={() => setDeleteTargetMessage(msg)}
-                              title="Excluir nota interna"
-                              className="opacity-0 group-hover:opacity-100 transition rounded p-0.5 text-amber-700 hover:text-red-600 hover:bg-amber-100"
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </button>
-                          )}
-                        </div>
+                        <span>{msg.timestampLabel}</span>
                       </div>
                       <p className="mt-1 text-xs leading-relaxed text-amber-950">{msg.body}</p>
                     </div>
@@ -1213,13 +903,7 @@ export function InboxView({
               const isInbound = msg.direction === "inbound";
 
               return (
-                <div
-                  key={msg.id}
-                  className={cn(
-                    "group flex items-center gap-1.5",
-                    isInbound ? "justify-start" : "flex-row-reverse justify-start",
-                  )}
-                >
+                <div key={msg.id} className={cn("flex", isInbound ? "justify-start" : "justify-end")}>
                   <div
                     className={cn(
                       "max-w-[78%] rounded-2xl px-3.5 py-2.5 shadow-sm",
@@ -1265,55 +949,8 @@ export function InboxView({
                     {msg.messageType === "location" && msg.metadata && (
                       <div className="mb-2 flex items-center gap-2 rounded-xl border border-slate-200 bg-white/90 p-2.5 text-xs text-slate-700">
                         <MapPin className="h-4 w-4 shrink-0 text-red-500" />
-                        <span>
-                          {msg.metadata.locationAddress || "Localização"}
-                          {typeof msg.metadata.locationLatitude === "number" &&
-                            typeof msg.metadata.locationLongitude === "number" && (
-                              <>
-                                {" "}
-                                <a
-                                  href={`https://maps.google.com/?q=${msg.metadata.locationLatitude},${msg.metadata.locationLongitude}`}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="font-semibold text-emerald-700 underline underline-offset-2"
-                                >
-                                  ver no mapa
-                                </a>
-                              </>
-                            )}
-                        </span>
+                        <span>{msg.metadata.locationAddress}</span>
                       </div>
-                    )}
-
-                    {msg.messageType === "image" && msg.metadata?.mediaUrl && (
-                      <a
-                        href={msg.metadata.mediaUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="mb-1.5 block"
-                      >
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={msg.metadata.mediaUrl}
-                          alt={msg.metadata.mediaFileName ?? "imagem"}
-                          className="max-h-72 w-auto rounded-xl border border-slate-200 object-cover"
-                        />
-                      </a>
-                    )}
-
-                    {msg.messageType === "document" && (
-                      <a
-                        href={msg.metadata?.mediaUrl}
-                        download={msg.metadata?.mediaFileName}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="mb-1.5 flex items-center gap-2 rounded-xl border border-slate-200 bg-white/90 p-2.5 text-xs text-slate-700 hover:bg-slate-50"
-                      >
-                        <FileText className="h-4 w-4 shrink-0 text-sky-600" />
-                        <span className="truncate font-medium">
-                          {msg.metadata?.mediaFileName ?? msg.body}
-                        </span>
-                      </a>
                     )}
 
                     {msg.messageType === "audio" && (
@@ -1353,11 +990,28 @@ export function InboxView({
                       </div>
                     )}
 
-                    {msg.messageType !== "audio" &&
-                      msg.messageType !== "document" &&
-                      !(msg.messageType === "image" && msg.body === "Imagem") && (
-                        <p className="whitespace-pre-wrap text-sm leading-relaxed">{msg.body}</p>
-                      )}
+                    {msg.messageType !== "audio" && (
+                      <p className="whitespace-pre-wrap text-sm leading-relaxed">{msg.body}</p>
+                    )}
+
+                    {msg.metadata?.interaction && (
+                      <p className="mt-1 text-[10px] font-semibold uppercase tracking-wide text-sky-700">
+                        {msg.metadata.interaction.kind === "list_reply" ? "Selecionou na lista" : "Clicou no botão"}
+                      </p>
+                    )}
+
+                    {msg.metadata?.interactive && msg.metadata.interactive.options.length > 0 && (
+                      <div className="mt-2 space-y-1">
+                        {msg.metadata.interactive.options.map((o) => (
+                          <div
+                            key={o.id}
+                            className="rounded-lg bg-white/80 py-1 text-center text-xs font-medium text-sky-700"
+                          >
+                            {o.title}
+                          </div>
+                        ))}
+                      </div>
+                    )}
 
                     {msg.metadata?.aiTrace && (
                       <div className="mt-2 rounded-lg bg-white/75 px-2.5 py-1.5 text-[10px] text-slate-600">
@@ -1374,28 +1028,12 @@ export function InboxView({
 
                     <div className="mt-1 flex items-center justify-end gap-1 text-[10px] text-slate-500">
                       <span>{msg.timestampLabel}</span>
-                      {msg.deliveryStatus === ("sending" as any) ? (
-                        <Clock className="h-3 w-3 animate-pulse text-slate-400" />
-                      ) : (
-                        !isInbound && <CheckCheck className="h-3.5 w-3.5 text-sky-600" />
-                      )}
+                      {!isInbound && <CheckCheck className="h-3.5 w-3.5 text-sky-600" />}
                     </div>
                   </div>
-
-                  {canDeleteConversation && msg.deliveryStatus !== ("sending" as any) && (
-                    <button
-                      type="button"
-                      onClick={() => setDeleteTargetMessage(msg)}
-                      title="Excluir mensagem"
-                      className="opacity-0 group-hover:opacity-100 transition rounded-full p-1 text-slate-400 hover:text-red-600 hover:bg-white/80 shadow-xs shrink-0"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  )}
                 </div>
               );
             })}
-            <div ref={messagesEndRef} />
           </div>
 
           {activeCapabilities?.requiresTemplates && !metaWindowOpen && (
@@ -1474,22 +1112,20 @@ export function InboxView({
                       <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
                         Ações de Atendimento
                       </div>
-                      {activeConv.provider === "meta_cloud" && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowTemplateModal(true);
-                            setShowActionsMenu(false);
-                          }}
-                          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-emerald-50"
-                        >
-                          <ShieldCheck className="h-4 w-4 text-blue-600" />
-                          <div>
-                            <div>Enviar Template da Meta</div>
-                            <div className="text-[10px] text-slate-400">Somente templates APPROVED</div>
-                          </div>
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowTemplateModal(true);
+                          setShowActionsMenu(false);
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-emerald-50"
+                      >
+                        <ShieldCheck className="h-4 w-4 text-blue-600" />
+                        <div>
+                          <div>Enviar Template da Meta</div>
+                          <div className="text-[10px] text-slate-400">Somente templates APPROVED</div>
+                        </div>
+                      </button>
 
                       <button
                         type="button"
@@ -1520,37 +1156,7 @@ export function InboxView({
                         <MapPin className="h-4 w-4 text-red-500" />
                         <div>
                           <div>Enviar Localização</div>
-                          <div className="text-[10px] text-slate-400">Latitude/longitude ou GPS</div>
-                        </div>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowActionsMenu(false);
-                          imageInputRef.current?.click();
-                        }}
-                        className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-emerald-50"
-                      >
-                        <ImageIcon className="h-4 w-4 text-violet-600" />
-                        <div>
-                          <div>Enviar Imagem</div>
-                          <div className="text-[10px] text-slate-400">Usa o texto como legenda</div>
-                        </div>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowActionsMenu(false);
-                          docInputRef.current?.click();
-                        }}
-                        className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-emerald-50"
-                      >
-                        <FileText className="h-4 w-4 text-sky-600" />
-                        <div>
-                          <div>Enviar Documento</div>
-                          <div className="text-[10px] text-slate-400">PDF, planilha, etc.</div>
+                          <div className="text-[10px] text-slate-400">Informar endereço</div>
                         </div>
                       </button>
 
@@ -1607,29 +1213,6 @@ export function InboxView({
                   )}
                 </div>
 
-                <input
-                  ref={imageInputRef}
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) void openMediaPreview(f, "image");
-                    e.target.value = "";
-                  }}
-                />
-                <input
-                  ref={docInputRef}
-                  type="file"
-                  accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) void openMediaPreview(f, "document");
-                    e.target.value = "";
-                  }}
-                />
-
                 <div className="relative flex-1">
                   <textarea
                     rows={1}
@@ -1657,37 +1240,15 @@ export function InboxView({
                   />
                 </div>
 
-                {composerMode !== "internal_note" && (
-                  <button
-                    type="button"
-                    onClick={() => (isRecordingAudio ? stopAudioRecording() : startAudioRecording())}
-                    disabled={isSendingMessage}
-                    title={isRecordingAudio ? "Parar e enviar áudio" : "Gravar e enviar áudio"}
-                    className={cn(
-                      "flex h-10 w-10 items-center justify-center rounded-xl border transition disabled:opacity-50",
-                      isRecordingAudio
-                        ? "animate-pulse border-red-300 bg-red-50 text-red-600"
-                        : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100",
-                    )}
-                  >
-                    <Mic className="h-5 w-5" />
-                  </button>
-                )}
-
                 <button
                   type="submit"
-                  disabled={isSendingMessage || !draftText.trim()}
                   className={cn(
-                    "flex h-10 items-center gap-1.5 rounded-xl px-4 text-sm font-semibold text-white shadow-sm transition disabled:opacity-50",
+                    "flex h-10 items-center gap-1.5 rounded-xl px-4 text-sm font-semibold text-white shadow-sm transition",
                     composerMode === "internal_note" ? "bg-amber-600 hover:bg-amber-700" : "bg-[#16A34A] hover:bg-emerald-700",
                   )}
                 >
-                  {isSendingMessage ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Send className="h-4 w-4" />
-                  )}
-                  <span className="hidden sm:inline">{isSendingMessage ? "Enviando..." : "Enviar"}</span>
+                  <Send className="h-4 w-4" />
+                  <span className="hidden sm:inline">Enviar</span>
                 </button>
               </form>
             </footer>
@@ -1795,11 +1356,7 @@ export function InboxView({
               <select
                 disabled={!canMoveLeads}
                 value={activeLead.stageId}
-                onChange={async (e) => {
-                  await apiClient.moveLeadStage(activeLead.id, e.target.value, currentUser.name);
-                  await onRefreshState();
-                  onNotify("Etapa do funil atualizada.");
-                }}
+                onChange={(e) => requestStageMove(activeLead, e.target.value)}
                 className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 focus:border-emerald-500 focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
               >
                 {stages
@@ -1813,120 +1370,66 @@ export function InboxView({
               </select>
 
               {/* Tarefas reais do negócio */}
-              {canViewTasks && (
-                <div className="mt-3 border-t border-slate-200/70 pt-2.5">
-                  <div className="flex items-center justify-between text-[11px] font-bold text-slate-600">
-                    <span className="flex items-center gap-1">
-                      <CheckSquare className="h-3.5 w-3.5 text-emerald-600" /> Tarefas ({localTasks.length})
-                    </span>
-                    {localTasks.length > 0 && (
-                      <span className="text-[10px] text-slate-400 font-normal">
-                        {localTasks.filter((t) => t.done).length}/{localTasks.length} concluídas
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="mt-2 space-y-1.5">
-                    {localTasks.length === 0 && (
-                      <p className="text-[11px] italic text-slate-400">Nenhuma tarefa cadastrada.</p>
-                    )}
-                    {localTasks.map((task) => (
-                      <div
-                        key={task.id}
-                        className="group flex items-center justify-between gap-1.5 rounded-lg px-2 py-1 transition hover:bg-slate-50"
-                      >
-                        <div className="flex flex-1 items-center gap-2 overflow-hidden">
-                          <input
-                            type="checkbox"
-                            disabled={!canEditTasks}
-                            checked={task.done}
-                            onChange={() => handleToggleTask(task.id)}
-                            className="h-3.5 w-3.5 rounded border-slate-300 accent-emerald-600 cursor-pointer disabled:cursor-not-allowed"
-                          />
-                          {editingTaskId === task.id ? (
-                            <input
-                              type="text"
-                              value={editingTaskTitle}
-                              autoFocus
-                              onChange={(e) => setEditingTaskTitle(e.target.value)}
-                              onBlur={() => handleSaveEditTask(task.id)}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter") handleSaveEditTask(task.id);
-                                if (e.key === "Escape") setEditingTaskId(null);
-                              }}
-                              className="flex-1 rounded border border-emerald-400 px-1.5 py-0.5 text-xs text-slate-800 focus:outline-none"
-                            />
-                          ) : (
-                            <span
-                              onClick={() => {
-                                if (canEditTasks) {
-                                  setEditingTaskId(task.id);
-                                  setEditingTaskTitle(task.title);
-                                }
-                              }}
-                              className={cn(
-                                "flex-1 truncate text-xs transition",
-                                task.done
-                                  ? "line-through text-slate-400"
-                                  : "text-slate-700",
-                                canEditTasks && "cursor-pointer hover:text-emerald-700",
-                              )}
-                              title={canEditTasks ? "Clique para editar" : undefined}
-                            >
-                              {task.title}
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="flex items-center gap-1 opacity-0 transition group-hover:opacity-100">
-                          {canEditTasks && editingTaskId !== task.id && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingTaskId(task.id);
-                                setEditingTaskTitle(task.title);
-                              }}
-                              title="Editar tarefa"
-                              className="rounded p-0.5 text-slate-400 hover:text-emerald-600"
-                            >
-                              <Pencil className="h-3 w-3" />
-                            </button>
-                          )}
-                          {canDeleteTasks && (
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteTask(task.id)}
-                              title="Excluir tarefa"
-                              className="rounded p-0.5 text-slate-400 hover:text-red-600"
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-
-                  {canCreateTasks && (
-                    <form onSubmit={handleAddTask} className="mt-2.5 flex gap-1.5">
-                      <input
-                        type="text"
-                        value={newTaskTitle}
-                        onChange={(e) => setNewTaskTitle(e.target.value)}
-                        placeholder="Nova tarefa..."
-                        className="flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-800 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none"
-                      />
-                      <button
-                        type="submit"
-                        disabled={!newTaskTitle.trim()}
-                        className="rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-50 transition"
-                      >
-                        +
-                      </button>
-                    </form>
-                  )}
+              <div className="mt-3 border-t border-slate-200/70 pt-2.5">
+                <div className="flex items-center gap-1 text-[11px] font-bold text-slate-600">
+                  <CheckSquare className="h-3.5 w-3.5 text-emerald-600" /> Tarefas ({activeLead.tasks.length})
                 </div>
-              )}
+                <div className="mt-1.5 space-y-1">
+                  {activeLead.tasks.map((task) => (
+                    <label key={task.id} className="flex items-center gap-2 text-xs text-slate-700">
+                      <input
+                        type="checkbox"
+                        disabled={!canEditLeads}
+                        checked={task.done}
+                        onChange={async () => {
+                          const nextTasks = activeLead.tasks.map((t) =>
+                            t.id === task.id ? { ...t, done: !t.done } : t,
+                          );
+                          await apiClient.patchLead(activeLead.id, { tasks: nextTasks });
+                          await onRefreshState();
+                        }}
+                        className="accent-emerald-600 disabled:cursor-not-allowed"
+                      />
+                      <span className={task.done ? "line-through text-slate-400" : ""}>{task.title}</span>
+                    </label>
+                  ))}
+                </div>
+                {canEditLeads && (
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      if (!newTaskTitle.trim()) return;
+                      const nextTasks = [
+                        ...activeLead.tasks,
+                        {
+                          id: crypto.randomUUID(),
+                          title: newTaskTitle.trim(),
+                          done: false,
+                          dueDate: new Date().toLocaleDateString("pt-BR"),
+                        },
+                      ];
+                      await apiClient.patchLead(activeLead.id, { tasks: nextTasks });
+                      setNewTaskTitle("");
+                      await onRefreshState();
+                    }}
+                    className="mt-2 flex gap-1"
+                  >
+                    <input
+                      type="text"
+                      value={newTaskTitle}
+                      onChange={(e) => setNewTaskTitle(e.target.value)}
+                      placeholder="Nova tarefa..."
+                      className="flex-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs"
+                    />
+                    <button
+                      type="submit"
+                      className="rounded-lg bg-slate-800 px-2 py-1 text-xs font-semibold text-white"
+                    >
+                      +
+                    </button>
+                  </form>
+                )}
+              </div>
             </div>
           ) : (
             <div className="mt-4 rounded-xl border border-dashed border-slate-200 p-3 text-center text-xs text-slate-500">
@@ -1965,6 +1468,22 @@ export function InboxView({
                   {activeConv.aiPaused ? "Pausada" : "Ativa"}
                 </span>
               )}
+            </div>
+
+            <div className="mt-2.5 flex items-center justify-between text-xs">
+              <span className="text-slate-600">Sentimento detectado:</span>
+              <span
+                className={cn(
+                  "font-bold",
+                  activeConv.sentimentScore >= 0.7
+                    ? "text-emerald-700"
+                    : activeConv.sentimentScore >= 0.4
+                      ? "text-amber-700"
+                      : "text-red-600",
+                )}
+              >
+                {Math.round(activeConv.sentimentScore * 100)}% positivo
+              </span>
             </div>
 
             {lastAiTrace && (
@@ -2122,17 +1641,15 @@ export function InboxView({
                 <div>
                   <label className="text-xs font-semibold text-slate-700">Canal WhatsApp *</label>
                   <select
-                    value={ncChannelId || channels.find((ch) => ch.isActive)?.id || ""}
+                    value={ncChannelId || channels[0]?.id || ""}
                     onChange={(e) => setNcChannelId(e.target.value)}
                     className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold"
                   >
-                    {channels
-                      .filter((ch) => ch.isActive)
-                      .map((ch) => (
-                        <option key={ch.id} value={ch.id}>
-                          {ch.displayName} ({ch.provider === "evolution" ? "Evolution" : "Meta"})
-                        </option>
-                      ))}
+                    {channels.map((ch) => (
+                      <option key={ch.id} value={ch.id}>
+                        {ch.displayName} ({ch.provider === "evolution" ? "Evolution" : "Meta"})
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>
@@ -2323,30 +1840,17 @@ export function InboxView({
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              const lat = Number(locLat.replace(",", "."));
-              const lng = Number(locLng.replace(",", "."));
-              if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
-                onNotify("Informe latitude e longitude válidas (ou use 'Minha localização').");
-                return;
-              }
               await apiClient.sendMessage(activeConv.id, {
-                body: locCaption.trim() || locAddress.trim() || "Localização compartilhada",
+                body: locCaption.trim() || "Localização compartilhada:",
                 direction: "outbound",
                 messageType: "location",
                 senderKind: "agent",
                 senderName: currentUser.name,
-                metadata: {
-                  locationAddress: locAddress.trim(),
-                  locationName: locAddress.trim(),
-                  locationLatitude: lat,
-                  locationLongitude: lng,
-                },
+                metadata: { locationAddress: locAddress.trim() },
               });
               setShowLocationModal(false);
               setLocAddress("");
               setLocCaption("");
-              setLocLat("");
-              setLocLng("");
               await onRefreshState();
             }}
             className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl"
@@ -2358,56 +1862,9 @@ export function InboxView({
                 required
                 value={locAddress}
                 onChange={(e) => setLocAddress(e.target.value)}
-                placeholder="Nome / endereço do local"
+                placeholder="Endereço completo"
                 className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
               />
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  type="text"
-                  required
-                  inputMode="decimal"
-                  value={locLat}
-                  onChange={(e) => setLocLat(e.target.value)}
-                  placeholder="Latitude"
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-                />
-                <input
-                  type="text"
-                  required
-                  inputMode="decimal"
-                  value={locLng}
-                  onChange={(e) => setLocLng(e.target.value)}
-                  placeholder="Longitude"
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-                />
-              </div>
-              <button
-                type="button"
-                disabled={locGeoLoading}
-                onClick={() => {
-                  if (!navigator.geolocation) {
-                    onNotify("Geolocalização não disponível neste navegador.");
-                    return;
-                  }
-                  setLocGeoLoading(true);
-                  navigator.geolocation.getCurrentPosition(
-                    (pos) => {
-                      setLocLat(pos.coords.latitude.toFixed(6));
-                      setLocLng(pos.coords.longitude.toFixed(6));
-                      setLocGeoLoading(false);
-                    },
-                    () => {
-                      onNotify("Não foi possível obter sua localização.");
-                      setLocGeoLoading(false);
-                    },
-                    { enableHighAccuracy: true, timeout: 10000 },
-                  );
-                }}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-60"
-              >
-                <MapPin className="h-3.5 w-3.5 text-red-500" />
-                {locGeoLoading ? "Obtendo..." : "Usar minha localização atual"}
-              </button>
               <input
                 type="text"
                 value={locCaption}
@@ -2432,64 +1889,6 @@ export function InboxView({
               </button>
             </div>
           </form>
-        </div>
-      )}
-
-      {/* Modal de pré-visualização de mídia (legenda opcional) */}
-      {mediaPreview && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl">
-            <h3 className="text-base font-bold text-slate-900">
-              {mediaPreview.mediaType === "image" ? "Enviar imagem" : "Enviar documento"}
-            </h3>
-            <div className="mt-3">
-              {mediaPreview.mediaType === "image" ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={mediaPreview.dataUrl}
-                  alt={mediaPreview.fileName}
-                  className="max-h-64 w-full rounded-xl border border-slate-200 object-contain"
-                />
-              ) : (
-                <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
-                  <FileText className="h-5 w-5 shrink-0 text-sky-600" />
-                  <span className="truncate font-medium">{mediaPreview.fileName}</span>
-                </div>
-              )}
-            </div>
-            <input
-              type="text"
-              value={mediaPreview.caption}
-              onChange={(e) => setMediaPreview((p) => (p ? { ...p, caption: e.target.value } : p))}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !isSendingMessage) {
-                  e.preventDefault();
-                  void confirmSendMedia();
-                }
-              }}
-              placeholder="Adicionar uma mensagem (opcional)"
-              className="mt-3 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-emerald-500 focus:outline-none"
-            />
-            <div className="mt-4 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setMediaPreview(null)}
-                disabled={isSendingMessage}
-                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold disabled:opacity-60"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={() => void confirmSendMedia()}
-                disabled={isSendingMessage}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#16A34A] px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
-              >
-                {isSendingMessage && <Loader2 className="h-4 w-4 animate-spin" />}
-                Enviar
-              </button>
-            </div>
-          </div>
         </div>
       )}
 
@@ -2555,106 +1954,24 @@ export function InboxView({
           </form>
         </div>
       )}
-
-      {/* Modal: Confirmar exclusão de conversa (soft delete) */}
-      {showDeleteConvModal && activeConv && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/40 p-4">
-          <button
-            type="button"
-            aria-label="Fechar"
-            onClick={() => !isDeletingConv && setShowDeleteConvModal(false)}
-            className="absolute inset-0 cursor-default"
-          />
-          <div className="relative w-full max-w-sm overflow-hidden rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">
-            <div className="flex items-center gap-2.5">
-              <div className="flex h-9 w-9 items-center justify-center rounded-full bg-red-100 text-red-600">
-                <Trash2 className="h-4 w-4" />
-              </div>
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">Excluir conversa</h3>
-                <p className="text-xs text-slate-500">Confirmação de exclusão</p>
-              </div>
-            </div>
-
-            <p className="mt-3 text-xs leading-relaxed text-slate-600">
-              Tem certeza que deseja excluir a conversa com <span className="font-semibold text-slate-900">“{activeConv.contactName}”</span> ({activeConv.contactPhone})?
-              A conversa será arquivada com histórico de auditoria e data da exclusão.
-            </p>
-
-            <div className="mt-5 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setShowDeleteConvModal(false)}
-                disabled={isDeletingConv}
-                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmDeleteConversation}
-                disabled={isDeletingConv}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50 shadow-sm"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                {isDeletingConv ? "Excluindo..." : "Excluir conversa"}
-              </button>
-            </div>
-          </div>
-        </div>
+      {pendingStageMove?.step === "finalize" && (
+        <FinalMoveConfirmModal
+          lead={pendingStageMove.lead}
+          mode="finalize"
+          targetStageName={pendingStageMove.target.name}
+          busy={movingStage}
+          onCancel={() => setPendingStageMove(null)}
+          onConfirm={() => continueStageMove(pendingStageMove.lead, pendingStageMove.target)}
+        />
       )}
-
-      {/* Modal: Confirmar exclusão de mensagem individual (soft delete) */}
-      {deleteTargetMessage && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/40 p-4">
-          <button
-            type="button"
-            aria-label="Fechar"
-            onClick={() => !isDeletingMessage && setDeleteTargetMessage(null)}
-            className="absolute inset-0 cursor-default"
-          />
-          <div className="relative w-full max-w-sm overflow-hidden rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">
-            <div className="flex items-center gap-2.5">
-              <div className="flex h-9 w-9 items-center justify-center rounded-full bg-red-100 text-red-600">
-                <Trash2 className="h-4 w-4" />
-              </div>
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">Excluir mensagem</h3>
-                <p className="text-xs text-slate-500">Confirmação de exclusão</p>
-              </div>
-            </div>
-
-            <p className="mt-3 text-xs leading-relaxed text-slate-600">
-              Tem certeza que deseja excluir esta mensagem enviada por <span className="font-semibold text-slate-900">“{deleteTargetMessage.senderName}”</span>?
-              {deleteTargetMessage.body ? (
-                <span className="mt-1 block italic rounded bg-slate-50 p-2 border border-slate-100 line-clamp-2">
-                  “{deleteTargetMessage.body}”
-                </span>
-              ) : null}
-              A mensagem será removida do chat mantendo o registro de auditoria e horário.
-            </p>
-
-            <div className="mt-5 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setDeleteTargetMessage(null)}
-                disabled={isDeletingMessage}
-                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmDeleteMessage}
-                disabled={isDeletingMessage}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50 shadow-sm"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                {isDeletingMessage ? "Excluindo..." : "Excluir mensagem"}
-              </button>
-            </div>
-          </div>
-        </div>
+      {pendingStageMove?.step === "reason" && (
+        <LostReasonModal
+          stage={pendingStageMove.target}
+          lostLabel={vocabularyLost}
+          busy={movingStage}
+          onCancel={() => setPendingStageMove(null)}
+          onConfirm={(reason) => void moveActiveLead(pendingStageMove.lead, pendingStageMove.target, reason)}
+        />
       )}
     </div>
   );

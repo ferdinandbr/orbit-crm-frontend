@@ -25,27 +25,19 @@ import { AudioBubblePlayer } from "@/components/AudioBubblePlayer";
 import { apiClient } from "@/lib/api-client";
 import {
   DEFAULT_AI_GUARDRAILS,
-  DEFAULT_INACTIVITY_POLICY,
-  DEFAULT_INACTIVITY_CLOSING_MESSAGE,
-  INACTIVITY_TIMEOUT_MIN,
-  INACTIVITY_TIMEOUT_MAX,
   type AgentTurnResult,
   type AiAgentConfig,
   type AiGuardrails,
-  type InactivityPolicy,
   type KnowledgeSource,
   type NoAnswerBehavior,
-  type Pipeline,
 } from "@/lib/types";
 import { cn, formatCurrencyBRL } from "@/lib/utils";
 
 interface AiAgentViewProps {
   agent: AiAgentConfig | null;
   knowledgeSources: KnowledgeSource[];
-  pipelines: Pipeline[];
   isDeveloper: boolean;
   canConfigure?: boolean;
-  canConfigureRouting?: boolean;
   canManageKnowledge?: boolean;
   canTest?: boolean;
   onRefreshState: () => Promise<void>;
@@ -118,10 +110,8 @@ function fileToDataUrl(file: File): Promise<string> {
 export function AiAgentView({
   agent,
   knowledgeSources,
-  pipelines,
   isDeveloper,
   canConfigure = true,
-  canConfigureRouting = false,
   canManageKnowledge = true,
   canTest = true,
   onRefreshState,
@@ -137,21 +127,13 @@ export function AiAgentView({
   const [handoffRules, setHandoffRules] = useState(
     agent?.handoffRules ?? {
       explicitHumanRequest: true,
+      negativeSentimentThreshold: 0.35,
       lowRagConfidenceHandoff: true,
       stageRequiresHuman: true,
     },
   );
-  const [inactivityPolicy, setInactivityPolicy] = useState<InactivityPolicy>(
-    agent?.inactivityPolicy ?? DEFAULT_INACTIVITY_POLICY,
-  );
-  // Texto cru do campo de tempo: permite estados intermediários (vazio, dígito
-  // único) ao editar, sem o input "grudar" no 0. Normaliza/clampa no blur.
-  const [timeoutText, setTimeoutText] = useState<string>(
-    String((agent?.inactivityPolicy ?? DEFAULT_INACTIVITY_POLICY).timeoutMinutes),
-  );
   const [guardrails, setGuardrails] = useState<AiGuardrails>(agent?.guardrails ?? DEFAULT_AI_GUARDRAILS);
   const [mcpToolsEnabled, setMcpToolsEnabled] = useState<string[]>(agent?.mcpToolsEnabled ?? []);
-  const [defaultPipelineId, setDefaultPipelineId] = useState<string | null>(agent?.defaultPipelineId ?? null);
   const [blockedInput, setBlockedInput] = useState("");
   const [saving, setSaving] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -206,14 +188,7 @@ export function AiAgentView({
     setHandoffRules(agent.handoffRules);
     setGuardrails(agent.guardrails ?? DEFAULT_AI_GUARDRAILS);
     setMcpToolsEnabled(agent.mcpToolsEnabled);
-    setDefaultPipelineId(agent.defaultPipelineId ?? null);
-    setInactivityPolicy(agent.inactivityPolicy ?? DEFAULT_INACTIVITY_POLICY);
-    setTimeoutText(String((agent.inactivityPolicy ?? DEFAULT_INACTIVITY_POLICY).timeoutMinutes));
-    // Re-hidrata o formulário apenas quando muda o agente (identidade), e não a cada
-    // refresh do polling de estado (WorkspaceShell POLL_MS) — caso contrário edições
-    // em andamento (ex.: ligar a finalização por inatividade) seriam sobrescritas.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agent?.id]);
+  }, [agent]);
 
   if (!agent) {
     return (
@@ -237,17 +212,7 @@ export function AiAgentView({
         isActive,
         handoffRules,
         guardrails,
-        inactivityPolicy: {
-          ...inactivityPolicy,
-          timeoutMinutes: Math.min(
-            INACTIVITY_TIMEOUT_MAX,
-            Math.max(INACTIVITY_TIMEOUT_MIN, Math.round(inactivityPolicy.timeoutMinutes || DEFAULT_INACTIVITY_POLICY.timeoutMinutes)),
-          ),
-        },
         mcpToolsEnabled,
-        // Só envia o funil da IA quando o usuário tem permissão de roteamento —
-        // o backend recusa (403) o PATCH inteiro se vier sem a permissão.
-        ...(canConfigureRouting ? { defaultPipelineId } : {}),
       });
       setApiKey("");
       await onRefreshState();
@@ -346,7 +311,7 @@ export function AiAgentView({
       const reply =
         res.replyText ||
         (res.shouldHandoff
-          ? `Transferido para um atendente — ${res.handoffReason ?? "handoff"}`
+          ? `↪ Transferido para um atendente — ${res.handoffReason ?? "handoff"}`
           : "(sem resposta — modo silencioso)");
       setChatMessages((prev) => [...prev, { role: "assistant", text: reply, trace: res.trace }]);
     } catch (err) {
@@ -408,11 +373,11 @@ export function AiAgentView({
         prev.map((m, i) =>
           i === idx
             ? {
-              ...m,
-              transcribing: false,
-              text: res.transcript || "(áudio sem fala reconhecida)",
-              durationSeconds: res.durationSeconds || approxDurationSeconds,
-            }
+                ...m,
+                transcribing: false,
+                text: res.transcript || "(áudio sem fala reconhecida)",
+                durationSeconds: res.durationSeconds || approxDurationSeconds,
+              }
             : m,
         ),
       );
@@ -423,7 +388,7 @@ export function AiAgentView({
           ...prev,
           {
             role: "assistant",
-            text: `${res.replyText ?? "Transferido para um atendente humano."}${reason}`,
+            text: `↪ ${res.replyText ?? "Transferido para um atendente humano."}${reason}`,
             system: true,
             trace: res.turn?.trace,
           },
@@ -559,31 +524,6 @@ export function AiAgentView({
                     rows={5}
                     className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-500"
                   />
-                </div>
-                <div>
-                  <label className="text-xs font-semibold text-slate-700">Funil principal de atendimento</label>
-                  <p className="mb-1 text-[11px] text-slate-400">
-                    É aqui que novos contatos começam a ser atendidos pelo assistente. Se ele identificar
-                    que o cliente precisa de outra coisa, encaminha para o funil certo automaticamente.
-                  </p>
-                  <select
-                    value={defaultPipelineId ?? ""}
-                    disabled={!canConfigureRouting}
-                    onChange={(e) => setDefaultPipelineId(e.target.value || null)}
-                    className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-500"
-                  >
-                    <option value="">{pipelines.find((p) => p.isDefault)?.name ?? "Funil padrão"}</option>
-                    {pipelines.filter((p) => !p.isDefault).map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
-                  {!canConfigureRouting && (
-                    <p className="mt-1 text-[11px] text-slate-400">
-                      Requer a permissão “Configurar roteamento de funil da IA”.
-                    </p>
-                  )}
                 </div>
               </SectionCard>
 
@@ -744,7 +684,7 @@ export function AiAgentView({
                 </div>
 
                 <div className="border-t border-slate-100 pt-3">
-                  <div className="mb-2 text-xs font-semibold text-slate-700">Transferir para um humano quando:</div>
+                  <div className="mb-2 text-xs font-semibold text-slate-700">Transferir para um humano quando…</div>
                   <div className="space-y-2">
                     <label className="flex items-center gap-2 text-xs text-slate-700">
                       <input
@@ -760,16 +700,6 @@ export function AiAgentView({
                       <input
                         type="checkbox"
                         disabled={!canConfigure}
-                        checked={handoffRules.lowRagConfidenceHandoff}
-                        onChange={(e) => setHandoffRules((r) => ({ ...r, lowRagConfidenceHandoff: e.target.checked }))}
-                        className="accent-violet-600 disabled:cursor-not-allowed"
-                      />
-                      O assistente não tiver certeza da resposta (baixa confiança)
-                    </label>
-                    <label className="flex items-center gap-2 text-xs text-slate-700">
-                      <input
-                        type="checkbox"
-                        disabled={!canConfigure}
                         checked={handoffRules.stageRequiresHuman}
                         onChange={(e) => setHandoffRules((r) => ({ ...r, stageRequiresHuman: e.target.checked }))}
                         className="accent-violet-600 disabled:cursor-not-allowed"
@@ -777,104 +707,6 @@ export function AiAgentView({
                       O negócio estiver numa etapa do funil que exige atendimento humano
                     </label>
                   </div>
-                </div>
-
-                <div className="border-t border-slate-100 pt-3">
-                  <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
-                    <input
-                      type="checkbox"
-                      disabled={!canConfigure}
-                      checked={inactivityPolicy.enabled}
-                      onChange={(e) => setInactivityPolicy((p) => ({ ...p, enabled: e.target.checked }))}
-                      className="accent-violet-600 disabled:cursor-not-allowed"
-                    />
-                    Finalizar o atendimento por inatividade do cliente
-                  </label>
-                  <p className="mt-1 text-[11px] text-slate-500">
-                    Quando o cliente não responde há algum tempo e a última mensagem foi da IA, o
-                    atendimento é encerrado ou transferido automaticamente.
-                  </p>
-
-                  {inactivityPolicy.enabled && (
-                    <div className="mt-3 space-y-3">
-                      <div>
-                        <label className="mb-1 block text-xs text-slate-600">
-                          Tempo de silêncio até acionar (minutos)
-                        </label>
-                        <input
-                          type="number"
-                          min={INACTIVITY_TIMEOUT_MIN}
-                          max={INACTIVITY_TIMEOUT_MAX}
-                          step={5}
-                          disabled={!canConfigure}
-                          value={timeoutText}
-                          onChange={(e) => {
-                            const raw = e.target.value;
-                            setTimeoutText(raw);
-                            // Mantém a policy em dia só quando há número válido; estados
-                            // intermediários (vazio) não forçam o campo para 0.
-                            if (raw.trim() !== "" && Number.isFinite(Number(raw))) {
-                              setInactivityPolicy((p) => ({ ...p, timeoutMinutes: Number(raw) }));
-                            }
-                          }}
-                          onBlur={() => {
-                            const clamped = Math.min(
-                              INACTIVITY_TIMEOUT_MAX,
-                              Math.max(
-                                INACTIVITY_TIMEOUT_MIN,
-                                Math.round(Number(timeoutText) || DEFAULT_INACTIVITY_POLICY.timeoutMinutes),
-                              ),
-                            );
-                            setInactivityPolicy((p) => ({ ...p, timeoutMinutes: clamped }));
-                            setTimeoutText(String(clamped));
-                          }}
-                          className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs disabled:bg-slate-50"
-                        />
-                        <p className="mt-1 text-[10px] text-slate-400">
-                          Entre {INACTIVITY_TIMEOUT_MIN} e {INACTIVITY_TIMEOUT_MAX} minutos (24h).
-                        </p>
-                      </div>
-
-                      <div>
-                        <label className="mb-1 block text-xs text-slate-600">Ação ao acionar</label>
-                        <select
-                          disabled={!canConfigure}
-                          value={inactivityPolicy.onTimeout}
-                          onChange={(e) =>
-                            setInactivityPolicy((p) => ({
-                              ...p,
-                              onTimeout: e.target.value === "close" ? "close" : "handoff",
-                            }))
-                          }
-                          className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs disabled:bg-slate-50"
-                        >
-                          <option value="handoff">Transferir para um atendente humano</option>
-                          <option value="close">Encerrar o atendimento (enviar mensagem de despedida)</option>
-                        </select>
-                      </div>
-
-                      {inactivityPolicy.onTimeout === "close" && (
-                        <div>
-                          <label className="mb-1 block text-xs text-slate-600">
-                            Mensagem de encerramento
-                          </label>
-                          <textarea
-                            rows={3}
-                            disabled={!canConfigure}
-                            value={inactivityPolicy.closingMessage}
-                            placeholder={DEFAULT_INACTIVITY_CLOSING_MESSAGE}
-                            onChange={(e) =>
-                              setInactivityPolicy((p) => ({ ...p, closingMessage: e.target.value }))
-                            }
-                            className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs disabled:bg-slate-50"
-                          />
-                          <p className="mt-1 text-[10px] text-slate-400">
-                            Em branco, usamos um texto padrão de despedida.
-                          </p>
-                        </div>
-                      )}
-                    </div>
-                  )}
                 </div>
               </SectionCard>
             </div>
