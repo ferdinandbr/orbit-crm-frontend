@@ -633,8 +633,6 @@ export function InboxView({
                     </p>
 
                     <div className="mt-1.5 flex items-center gap-2 text-[11px] text-slate-400">
-                      <span>Tempo resp.: {conv.responseTimeMinutes} min</span>
-                      <span>|</span>
                       <span>
                         Há:{" "}
                         {conv.minutesSinceLastMsg >= 60

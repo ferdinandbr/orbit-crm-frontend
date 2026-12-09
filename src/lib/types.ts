@@ -173,7 +173,6 @@ export interface Conversation {
   assignedToUserId: string | null;
   aiPaused: boolean;
   unreadCount: number;
-  responseTimeMinutes: number;
   minutesSinceLastMsg: number;
   metaWindowExpiresAt: string | null;
   lastMessagePreview: string;
@@ -641,6 +640,8 @@ export interface DashboardSummary {
   canViewFinancials: boolean;
   roleSlug: string;
   pipelines: Array<{ id: string; name: string; isDefault: boolean }>;
+  /** Funil exibido: o escolhido ou, na falta, o padrão. */
+  selectedPipelineId: string | null;
   myMetrics: {
     myAssignedConversationsCount: number;
     myResolvedConversationsCount: number;
@@ -657,13 +658,21 @@ export interface DashboardSummary {
     wonLeadsCount: number;
     lostLeadsCount: number;
     winRatePercent: number;
-    avgResponseFormatted: string;
-    avgResponseMinutes: number;
     openConversationsCount: number;
     newRequestsCount: number;
     resolvedConversationsCount: number;
     aiActiveConversationsCount: number;
     averageSentimentPercent: number;
+  };
+  /** Performance de Chat: tempo médio de resposta humana no período. */
+  chatPerformance: {
+    /** team = equipe toda (visão executiva); mine = conversas do usuário. */
+    scope: "team" | "mine";
+    /** null = nenhuma resposta humana no período. */
+    avgResponseSeconds: number | null;
+    avgResponseFormatted: string | null;
+    samplesCount: number;
+    daily: Array<{ date: string; label: string; avgResponseSeconds: number | null }>;
   };
   dailyActivity: Array<{
     date: string;
