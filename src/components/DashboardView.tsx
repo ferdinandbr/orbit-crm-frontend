@@ -785,7 +785,7 @@ export function DashboardView({
                   Negócios & Atendimentos Recentes
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Acompanhamento direto das últimas movimentações do CRM.
+                  Últimos negócios criados em todos os funis.
                 </p>
               </div>
 
