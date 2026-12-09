@@ -39,7 +39,8 @@ export interface TeamMember {
   avatarBg: string;
   avatarUrl?: string | null;
   activeChatsCount: number;
-  avgResponseMinutes: number;
+  /** Tempo médio de resposta humana (últimos 30 dias); null = sem respostas no período. */
+  avgResponseMinutes: number | null;
 }
 
 export interface PermissionDef {
@@ -238,6 +239,8 @@ export interface Message {
     invoiceStatus?: "Aguardando pagamento" | "Pago";
     locationAddress?: string;
     aiTrace?: AiTurnTrace;
+    /** Atendente que enviou (gravado pelo servidor; tempo de resposta por atendente). */
+    senderUserId?: string;
     // Áudio transcrito (igual à visualização do WhatsApp)
     audioTranscript?: string;
     audioDurationSeconds?: number;
