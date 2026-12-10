@@ -33,6 +33,7 @@ import {
   CalendarClock,
   ChevronDown,
   CircleStop,
+  Variable,
   Eraser,
   GitBranch,
   ListChecks,
@@ -123,6 +124,7 @@ const STEP_META: Record<
   notify_user: { label: "Notificar usuário", icon: Bell, color: "text-rose-600", bg: "bg-rose-50 border-rose-200" },
   http_request: { label: "Webhook HTTP", icon: Webhook, color: "text-slate-700", bg: "bg-slate-50 border-slate-300" },
   start_automation: { label: "Entrar em automação", icon: Workflow, color: "text-green-700", bg: "bg-green-50 border-green-200" },
+  set_variable: { label: "Variável", icon: Variable, color: "text-pink-600", bg: "bg-pink-50 border-pink-200" },
   end: { label: "Finalizar", icon: CircleStop, color: "text-red-600", bg: "bg-red-50 border-red-200" },
 };
 
@@ -130,7 +132,7 @@ const STEP_META: Record<
 const PALETTE_GROUPS: Array<{ label: string; items: AutomationStepType[] }> = [
   { label: "Mensagens", items: ["send_message", "send_buttons", "internal_note"] },
   { label: "Esperas", items: ["wait", "wait_until", "wait_for_reply"] },
-  { label: "Lógica", items: ["condition", "ab_split", "ai_agent", "start_automation", "end"] },
+  { label: "Lógica", items: ["condition", "set_variable", "ab_split", "ai_agent", "start_automation", "end"] },
   { label: "Contato", items: ["add_tag", "remove_tag", "update_contact"] },
   { label: "Funil", items: ["create_deal", "move_stage", "set_lead_status"] },
   { label: "Atendimento", items: ["assign_user", "set_ai", "close_conversation", "notify_user"] },
@@ -438,6 +440,9 @@ function getStepMissingFields(type: AutomationStepType, config: Record<string, u
     case "start_automation":
       if (!config.automationId) missing.push("Automação");
       break;
+    case "set_variable":
+      if (!normalizeVariableName(config.variable)) missing.push("Nome da variável");
+      break;
     case "assign_user":
       if (!config.userId) missing.push("Agente");
       break;
@@ -549,7 +554,22 @@ const OPERATORS: OperatorDef[] = [
   { value: "is_not_empty", label: "Não está vazio", needsValue: false },
 ];
 
+/** Variáveis aceitam comparação numérica (contadores) e de texto. */
+const VARIABLE_OPS = Array.from(new Set([...NUM_OPS, ...TEXT_OPS]));
+
+/** Mesma regra do backend (lib/automation-variables.ts): "Tentativas Inválidas" → "tentativas_invalidas". */
+function normalizeVariableName(raw: unknown): string {
+  return String(raw ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 40);
+}
+
 function getOperatorsForField(fieldValue: string): OperatorDef[] {
+  if (fieldValue.startsWith("var.")) return OPERATORS.filter((op) => VARIABLE_OPS.includes(op.value));
   const field = CONDITION_FIELDS.find((f) => f.value === fieldValue);
   if (!field) return OPERATORS;
   return OPERATORS.filter((op) => field.operators.includes(op.value));
@@ -776,6 +796,8 @@ interface StepConfigPanelProps {
   members: TeamMember[];
   automations: Automation[];
   currentAutomationId: string;
+  /** Variáveis definidas em nós "Variável" desta automação. */
+  variableNames: string[];
   onChange: (patch: Partial<AutomationStep>) => void;
   onClose: () => void;
 }
@@ -838,13 +860,19 @@ function ConditionEditor({
   pipelines,
   stages,
   members,
+  variableNames,
 }: {
   cond: Record<string, unknown>;
   onPatch: (patch: Record<string, unknown>) => void;
   pipelines: Pipeline[];
   stages: Stage[];
   members: TeamMember[];
+  /** Variáveis definidas em nós "Variável" desta automação. */
+  variableNames: string[];
 }) {
+  // Inclui a variável já escolhida mesmo se o nó que a define foi removido.
+  const currentVar = String(cond.field ?? "").startsWith("var.") ? String(cond.field).slice(4) : "";
+  const varOptions = Array.from(new Set([...variableNames, ...(currentVar ? [currentVar] : [])])).sort();
   const set = (key: string, value: unknown) => onPatch({ [key]: value });
   return (
     <div className="space-y-2">
@@ -882,7 +910,19 @@ function ConditionEditor({
               </optgroup>
             ));
           })()}
+          {varOptions.length > 0 && (
+            <optgroup label="Variáveis">
+              {varOptions.map((v) => (
+                <option key={v} value={`var.${v}`}>{v}</option>
+              ))}
+            </optgroup>
+          )}
         </select>
+        {varOptions.length === 0 && (
+          <p className="text-[10px] text-slate-400 mt-1">
+            Para comparar um contador, adicione antes um nó <strong>Variável</strong> no fluxo.
+          </p>
+        )}
         <MissingFieldHint show={!cond.field} message="Selecione o campo a avaliar" />
       </div>
       <div>
@@ -1032,12 +1072,14 @@ function RulesEditor({
   pipelines,
   stages,
   members,
+  variableNames,
 }: {
   config: Record<string, unknown>;
   onChange: (config: Record<string, unknown>) => void;
   pipelines: Pipeline[];
   stages: Stage[];
   members: TeamMember[];
+  variableNames: string[];
 }) {
   const rules = asArray<RuleDef>(config.rules);
   const setRules = (next: RuleDef[]) => onChange({ ...config, rules: next });
@@ -1123,6 +1165,7 @@ function RulesEditor({
                   pipelines={pipelines}
                   stages={stages}
                   members={members}
+                  variableNames={variableNames}
                 />
               </div>
             ))}
@@ -1164,7 +1207,7 @@ function VariablesHint() {
   return (
     <p className="text-[10px] text-slate-400 mt-1">
       Variáveis: {"{{nome}}"}, {"{{primeiro_nome}}"}, {"{{telefone}}"}, {"{{email}}"}, {"{{empresa}}"}, {"{{ultima_resposta}}"},{" "}
-      {"{{ultimo_botao}}"}
+      {"{{ultimo_botao}}"}, {"{{var.nome_da_variavel}}"}
     </p>
   );
 }
@@ -1202,6 +1245,7 @@ function StepConfigPanel({
   members,
   automations,
   currentAutomationId,
+  variableNames,
   onChange,
   onClose,
 }: StepConfigPanelProps) {
@@ -1793,6 +1837,7 @@ function StepConfigPanel({
           pipelines={pipelines}
           stages={stages}
           members={members}
+          variableNames={variableNames}
         />
       )}
 
@@ -2180,6 +2225,82 @@ function StepConfigPanel({
           </select>
         </div>
       )}
+
+      {step.type === "set_variable" && (() => {
+        const operation = String(step.config.operation ?? "increment");
+        const name = normalizeVariableName(step.config.variable);
+        return (
+          <div className="space-y-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Nome da variável<RequiredTag /></label>
+              <input
+                type="text"
+                list="automation-variable-names"
+                value={String(step.config.variable ?? "")}
+                onChange={(e) => updateConfig("variable", e.target.value)}
+                onBlur={(e) => updateConfig("variable", normalizeVariableName(e.target.value))}
+                placeholder="ex: tentativas"
+                className={cn("w-full rounded-lg border px-3 py-2 text-sm", !name && "border-red-300")}
+              />
+              <datalist id="automation-variable-names">
+                {variableNames.map((v) => (
+                  <option key={v} value={v} />
+                ))}
+              </datalist>
+              <MissingFieldHint show={!name} message="Dê um nome à variável" />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Ação</label>
+              <select
+                value={operation}
+                onChange={(e) => updateConfig("operation", e.target.value)}
+                className="w-full rounded-lg border px-3 py-2 text-sm"
+              >
+                <option value="increment">Somar (contador +)</option>
+                <option value="decrement">Subtrair (contador −)</option>
+                <option value="set">Definir valor</option>
+                <option value="reset">Zerar</option>
+              </select>
+            </div>
+            {(operation === "increment" || operation === "decrement") && (
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Quantidade</label>
+                <input
+                  type="number"
+                  min={1}
+                  value={Number(step.config.amount) || 1}
+                  onChange={(e) => updateConfig("amount", Math.max(1, Number(e.target.value) || 1))}
+                  className="w-24 rounded-lg border px-3 py-2 text-sm"
+                />
+              </div>
+            )}
+            {operation === "set" && (
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Valor</label>
+                <input
+                  type="text"
+                  value={String(step.config.value ?? "")}
+                  onChange={(e) => updateConfig("value", e.target.value)}
+                  placeholder="ex: 0 ou {{ultima_resposta}}"
+                  className="w-full rounded-lg border px-3 py-2 text-sm"
+                />
+                <VariablesHint />
+              </div>
+            )}
+            <div className="rounded-lg bg-pink-50 border border-pink-200 p-3 space-y-1">
+              <p className="text-xs text-pink-800">
+                Vale durante esta execução do contato: o valor se mantém quando o fluxo volta a um passo anterior e
+                recomeça quando o contato entra de novo na automação.
+              </p>
+              <p className="text-[11px] text-pink-700">
+                Use numa <strong>Condição</strong> (grupo Variáveis{name ? ` → ${name}` : ""}) e nas mensagens como{" "}
+                <code>{`{{var.${name || "nome"}}}`}</code>. Ex.: somar 1 a cada resposta inválida e, na Condição,
+                “maior ou igual a 3” → Atribuir atendente.
+              </p>
+            </div>
+          </div>
+        );
+      })()}
 
       {step.type === "internal_note" && (
         <div>
@@ -2687,6 +2808,20 @@ function AutomationEditorInner({
     [nodes, automation.id, setNodes, onSelect, onDeleteNode, channels],
   );
 
+  // Variáveis definidas nos nós "Variável" — oferecidas nas Condições.
+  const variableNames = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          nodes
+            .filter((n) => (n.data as StepNodeData).stepType === "set_variable")
+            .map((n) => normalizeVariableName((n.data as StepNodeData).config?.variable))
+            .filter(Boolean),
+        ),
+      ).sort(),
+    [nodes],
+  );
+
   const handleStepChange = useCallback(
     (patch: Partial<AutomationStep>) => {
       if (!selectedNodeId) return;
@@ -3086,6 +3221,7 @@ function AutomationEditorInner({
               members={members}
               automations={automations}
               currentAutomationId={automation.id}
+              variableNames={variableNames}
               onChange={handleStepChange}
               onClose={() => setSelectedNodeId(null)}
             />

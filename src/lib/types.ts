@@ -440,6 +440,7 @@ export type AutomationStepType =
   | "notify_user"
   | "http_request"
   | "start_automation"
+  | "set_variable"
   | "end";
 export type AutomationSessionStatus = "running" | "waiting" | "completed" | "cancelled" | "error";
 /** Audiência interna: todos os contatos ou contatos que atendem aos filtros. */
