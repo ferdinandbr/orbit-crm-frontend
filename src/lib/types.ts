@@ -241,6 +241,8 @@ export interface Message {
     aiTrace?: AiTurnTrace;
     /** Atendente que enviou (gravado pelo servidor; tempo de resposta por atendente). */
     senderUserId?: string;
+    /** Evento da conversa registrado nesta mensagem ("resolved" = encerrada). */
+    conversationEvent?: "resolved";
     // Áudio transcrito (igual à visualização do WhatsApp)
     audioTranscript?: string;
     audioDurationSeconds?: number;
