@@ -372,9 +372,10 @@ function getStepMissingFields(type: AutomationStepType, config: Record<string, u
       if (asArray<ReplyRoute>(config.routes).some((r) => !r.keywords?.trim())) missing.push("Palavras-chave");
       break;
     case "send_message":
-      if (!config.channelId) missing.push("Canal");
-      else if (config.messageType === "template") {
-        if (!config.templateName) missing.push("Template");
+      // Sem canal = "Canal da conversa do contato" (padrão). Template exige canal específico.
+      if (config.messageType === "template") {
+        if (!config.channelId) missing.push("Canal");
+        else if (!config.templateName) missing.push("Template");
       } else if (!config.bodyText) {
         missing.push("Mensagem");
       }
@@ -383,7 +384,6 @@ function getStepMissingFields(type: AutomationStepType, config: Record<string, u
     case "send_buttons": {
       const options = asArray<ButtonOption>(config.options);
       const max = config.mode === "list" ? LIST_TITLE_MAX : BUTTON_TITLE_MAX;
-      if (!config.channelId) missing.push("Canal");
       if (!String(config.bodyText ?? "").trim()) missing.push("Mensagem");
       if (options.length === 0) missing.push("Botões");
       else if (options.some((o) => !o.title?.trim() || o.title.length > max)) missing.push("Texto dos botões");
@@ -1346,7 +1346,11 @@ function StepConfigPanel({
         const channelTemplates = metaTemplates.filter(
           (t) => t.channelSessionId === step.config.channelId && t.status === "APPROVED",
         );
-        const effectiveType = isMeta ? "template" : String(step.config.messageType ?? "text");
+        const effectiveType = isMeta
+          ? "template"
+          : step.config.channelId
+            ? String(step.config.messageType ?? "text")
+            : "text"; // canal da conversa: só texto (template depende do canal)
         const selectedTemplate = channelTemplates.find((t) => t.name === step.config.templateName);
         const templateButtons = asArray<string>(step.config.templateButtons);
         const waitForOutcome = step.config.waitForOutcome === true;
@@ -1354,32 +1358,37 @@ function StepConfigPanel({
         return (
           <div className="space-y-3">
             <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1">Canal<RequiredTag /></label>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Canal</label>
               <select
                 value={String(step.config.channelId ?? "")}
                 onChange={(e) => {
                   const ch = channels.find((c) => c.id === e.target.value);
                   const isMetaCh = ch?.provider === "meta_cloud";
+                  const keepTemplate = !!ch && (isMetaCh || step.config.messageType === "template");
                   onChange({
                     config: {
                       ...step.config,
-                      channelId: e.target.value,
-                      messageType: isMetaCh ? "template" : step.config.messageType === "template" ? "template" : "text",
-                      templateName: isMetaCh ? step.config.templateName : undefined,
-                      templateButtons: isMetaCh ? step.config.templateButtons : [],
+                      channelId: e.target.value || undefined,
+                      messageType: keepTemplate ? "template" : "text",
+                      templateName: keepTemplate ? step.config.templateName : undefined,
+                      templateButtons: keepTemplate ? step.config.templateButtons : [],
                     },
                   });
                 }}
-                className={cn("w-full rounded-lg border px-3 py-2 text-sm", !step.config.channelId && "border-red-300")}
+                className="w-full rounded-lg border px-3 py-2 text-sm"
               >
-                <option value="">Selecione...</option>
+                <option value="">Canal da conversa do contato (padrão)</option>
                 {channels.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.displayName} {c.provider === "meta_cloud" ? "(Meta oficial)" : "(Evolution)"}
                   </option>
                 ))}
               </select>
-              <MissingFieldHint show={!step.config.channelId} message="Selecione um canal de envio" />
+              <p className="text-[11px] text-slate-500 mt-1">
+                {step.config.channelId
+                  ? "Envia sempre por este número. Se o contato conversa por outro canal, abre uma conversa nova neste."
+                  : "Responde pelo número em que o contato está conversando. Para usar template, escolha um canal específico."}
+              </p>
             </div>
 
             {isMeta && (
@@ -1390,7 +1399,7 @@ function StepConfigPanel({
               </div>
             )}
 
-            {!isMeta && (
+            {!isMeta && !!step.config.channelId && (
               <div>
                 <label className="block text-xs font-medium text-slate-600 mb-1">Tipo</label>
                 <select
@@ -1550,19 +1559,25 @@ function StepConfigPanel({
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1">Canal (Meta)<RequiredTag /></label>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Canal (Meta)</label>
               <select
                 value={String(step.config.channelId ?? "")}
-                onChange={(e) => updateConfig("channelId", e.target.value)}
-                className={cn("w-full rounded-lg border px-3 py-2 text-sm", !step.config.channelId && "border-red-300")}
+                onChange={(e) => updateConfig("channelId", e.target.value || undefined)}
+                className="w-full rounded-lg border px-3 py-2 text-sm"
               >
-                <option value="">Selecione...</option>
+                <option value="">Canal da conversa do contato (padrão)</option>
                 {metaChannels.map((c) => (
                   <option key={c.id} value={c.id}>{c.displayName}</option>
                 ))}
               </select>
-              {metaChannels.length === 0 && (
+              {metaChannels.length === 0 ? (
                 <p className="text-[11px] text-amber-600 mt-1">Nenhum canal Meta oficial conectado.</p>
+              ) : (
+                !step.config.channelId && (
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Se a conversa do contato não for em canal Meta, segue por <strong className="text-red-600">Falhou</strong>.
+                  </p>
+                )
               )}
             </div>
 
