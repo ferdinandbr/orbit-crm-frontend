@@ -540,7 +540,6 @@ export interface Automation {
   triggerType: AutomationTriggerType;
   triggerConfig: AutomationTriggerConfig;
   audience: AutomationAudience;
-  channelSessionId: string | null;
   steps: AutomationStep[];
   sessionsCount?: number;
   activeSessionsCount?: number;

@@ -557,7 +557,6 @@ export const apiClient = {
     audience?: AutomationAudience;
     triggerType?: AutomationTriggerType;
     triggerConfig?: AutomationTriggerConfig;
-    channelSessionId?: string;
   }): Promise<Automation> {
     return apiRequest<Automation>("/automations", {
       method: "POST",
@@ -574,7 +573,6 @@ export const apiClient = {
       triggerType?: AutomationTriggerType;
       triggerConfig?: AutomationTriggerConfig;
       audience?: AutomationAudience;
-      channelSessionId?: string | null;
     },
   ): Promise<{ enrolled?: number; warning?: string } | undefined> {
     return apiRequest(`/automations/${automationId}`, {
