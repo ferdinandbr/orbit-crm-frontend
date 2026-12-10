@@ -35,6 +35,37 @@ interface DashboardViewProps {
   onOpenConversation: (convId: string) => void;
 }
 
+/** Mini-gráfico da média diária do tempo de resposta (dias sem resposta ficam fora da linha). */
+function ResponseTimeSparkline({
+  daily,
+}: {
+  daily: DashboardSummary["chatPerformance"]["daily"];
+}) {
+  const points = daily
+    .map((d, i) => ({ i, v: d.avgResponseSeconds }))
+    .filter((p): p is { i: number; v: number } => p.v !== null);
+  if (points.length === 0) {
+    return <div className="h-8 w-24 shrink-0" aria-hidden />;
+  }
+  const max = Math.max(1, ...points.map((p) => p.v));
+  const lastIdx = Math.max(1, daily.length - 1);
+  const coords = points.map((p) => ({
+    x: 2 + (p.i / lastIdx) * 96,
+    y: 25 - (p.v / max) * 22,
+  }));
+  const d = coords.map((c, k) => `${k === 0 ? "M" : "L"}${c.x.toFixed(1)} ${c.y.toFixed(1)}`).join(" ");
+  return (
+    <svg viewBox="0 0 100 28" className="h-8 w-24 shrink-0" aria-label="Tempo de resposta por dia">
+      {coords.length > 1 && (
+        <path d={d} fill="none" stroke="#16A34A" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
+      )}
+      {coords.map((c, k) => (
+        <circle key={k} cx={c.x} cy={c.y} r={coords.length > 1 ? 1.6 : 2.5} fill="#16A34A" />
+      ))}
+    </svg>
+  );
+}
+
 function DashboardSkeleton() {
   return (
     <div className="thin-scrollbar h-full overflow-y-auto bg-slate-50 p-6">
@@ -116,13 +147,6 @@ export function DashboardView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [days, organization.id, selectedPipelineId]);
 
-  useEffect(() => {
-    if (summary && selectedPipelineId === undefined) {
-      const def = summary.pipelines.find((p) => p.isDefault);
-      if (def) setSelectedPipelineId(def.id);
-    }
-  }, [summary, selectedPipelineId]);
-
   const maxDailyTotal = useMemo(() => {
     if (!summary) return 1;
     const vals = summary.dailyActivity.map(
@@ -181,8 +205,20 @@ export function DashboardView({
 
   if (!summary) return null;
 
-  const { kpis, dailyActivity, channelBreakdown, stageBreakdown, canViewFinancials, myMetrics } =
-    summary;
+  const {
+    kpis,
+    dailyActivity,
+    channelBreakdown,
+    stageBreakdown,
+    canViewFinancials,
+    myMetrics,
+    chatPerformance,
+  } = summary;
+  const chatPerformanceHint =
+    `Tempo médio entre o cliente começar a esperar e a primeira resposta de um atendente ` +
+    `(${chatPerformance.scope === "mine" ? "suas conversas" : "toda a equipe"}, últimos ${days} dias, ` +
+    `${chatPerformance.samplesCount} resposta(s)). Se a IA ou uma automação atendeu antes, ` +
+    `conta a partir do handoff para humano.`;
   const totalConversations =
     kpis.openConversationsCount + kpis.newRequestsCount + kpis.resolvedConversationsCount;
   const totalStageLeads = Math.max(
@@ -343,22 +379,17 @@ export function DashboardView({
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-slate-500">Performance de Chat</span>
                   <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700">
-                    <Clock className="h-3 w-3 text-[#16A34A]" /> TMA
+                    <Clock className="h-3 w-3 text-[#16A34A]" /> Tempo de resposta
                   </span>
                 </div>
                 <div className="mt-2 flex items-end justify-between gap-3">
-                  <div className="text-2xl font-extrabold tracking-tight text-slate-900">
-                    {kpis.avgResponseFormatted}
+                  <div
+                    className="text-2xl font-extrabold tracking-tight text-slate-900"
+                    title={chatPerformanceHint}
+                  >
+                    {chatPerformance.avgResponseFormatted ?? "—"}
                   </div>
-                  <svg viewBox="0 0 100 28" className="h-8 w-24 shrink-0">
-                    <path
-                      d="M2 22 Q 22 10, 42 18 T 74 10 T 98 6"
-                      fill="none"
-                      stroke="#16A34A"
-                      strokeWidth="2.5"
-                      strokeLinecap="round"
-                    />
-                  </svg>
+                  <ResponseTimeSparkline daily={chatPerformance.daily} />
                 </div>
                 <div className="mt-2 flex items-center justify-between text-[11px] text-slate-500">
                   <span>{kpis.openConversationsCount + kpis.newRequestsCount} ativa(s)</span>
@@ -464,22 +495,17 @@ export function DashboardView({
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-slate-500">Performance de Chat</span>
                   <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700">
-                    <Clock className="h-3 w-3 text-[#16A34A]" /> TMA
+                    <Clock className="h-3 w-3 text-[#16A34A]" /> Tempo de resposta
                   </span>
                 </div>
                 <div className="mt-2 flex items-end justify-between gap-3">
-                  <div className="text-2xl font-extrabold tracking-tight text-slate-900">
-                    {kpis.avgResponseFormatted}
+                  <div
+                    className="text-2xl font-extrabold tracking-tight text-slate-900"
+                    title={chatPerformanceHint}
+                  >
+                    {chatPerformance.avgResponseFormatted ?? "—"}
                   </div>
-                  <svg viewBox="0 0 100 28" className="h-8 w-24 shrink-0">
-                    <path
-                      d="M2 22 Q 22 10, 42 18 T 74 10 T 98 6"
-                      fill="none"
-                      stroke="#16A34A"
-                      strokeWidth="2.5"
-                      strokeLinecap="round"
-                    />
-                  </svg>
+                  <ResponseTimeSparkline daily={chatPerformance.daily} />
                 </div>
                 <div className="mt-2 flex items-center justify-between text-[11px] text-slate-500">
                   <span>{myMetrics.myResolvedConversationsCount} resolvidos por você</span>
@@ -681,11 +707,14 @@ export function DashboardView({
               </div>
               {summary.pipelines.length > 1 && (
                 <select
-                  value={selectedPipelineId ?? ""}
-                  onChange={(e) => setSelectedPipelineId(e.target.value || undefined)}
+                  value={
+                    selectedPipelineId && summary.pipelines.some((p) => p.id === selectedPipelineId)
+                      ? selectedPipelineId
+                      : (summary.selectedPipelineId ?? "")
+                  }
+                  onChange={(e) => setSelectedPipelineId(e.target.value)}
                   className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 focus:border-[#16A34A] focus:outline-none"
                 >
-                  <option value="">Todos os funis</option>
                   {summary.pipelines.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name}{p.isDefault ? " (padrão)" : ""}
@@ -756,7 +785,7 @@ export function DashboardView({
                   Negócios & Atendimentos Recentes
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Acompanhamento direto das últimas movimentações do CRM.
+                  Últimos negócios criados em todos os funis.
                 </p>
               </div>
 

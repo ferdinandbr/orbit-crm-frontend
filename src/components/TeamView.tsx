@@ -54,6 +54,12 @@ const DEVELOPER_SLUG = "developer";
 const PAGE_SIZE = 8;
 const MAX_RAW_AVATAR_BYTES = 15 * 1024 * 1024;
 
+/** Minutos de SLA para exibição: null = sem respostas no período. */
+function formatSlaMinutes(minutes: number | null): string {
+  if (minutes === null) return "—";
+  return minutes < 1 ? "< 1 min" : `${minutes} min`;
+}
+
 export function TeamView({
   organization,
   currentUser,
@@ -151,9 +157,13 @@ export function TeamView({
   }, [actionMenu]);
 
   const activeMembers = useMemo(() => visibleMembers.filter((m) => m.isActive), [visibleMembers]);
-  const avgSla = activeMembers.length
-    ? Math.round(activeMembers.reduce((acc, m) => acc + m.avgResponseMinutes, 0) / activeMembers.length)
-    : 0;
+  // Média dos atendentes que responderam nos últimos 30 dias (null = ninguém respondeu).
+  const membersWithSla = activeMembers.filter((m) => m.avgResponseMinutes !== null);
+  const avgSla = membersWithSla.length
+    ? Math.round(
+        membersWithSla.reduce((acc, m) => acc + (m.avgResponseMinutes ?? 0), 0) / membersWithSla.length,
+      )
+    : null;
   const onlineCount = activeMembers.filter((m) => m.presence === "online").length;
 
   const openActionDropdown = (member: TeamMember, buttonEl: HTMLButtonElement) => {
@@ -357,7 +367,12 @@ export function TeamView({
             <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
               <Clock className="h-4 w-4 text-sky-600" /> SLA Médio da Equipe
             </div>
-            <p className="mt-2 text-2xl font-bold text-slate-900">{avgSla} min</p>
+            <p
+              className="mt-2 text-2xl font-bold text-slate-900"
+              title="Tempo médio até a primeira resposta do atendente quando o cliente está esperando (últimos 30 dias)."
+            >
+              {formatSlaMinutes(avgSla)}
+            </p>
           </div>
           <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
             <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
@@ -575,7 +590,7 @@ export function TeamView({
                       </td>
 
                       <td className="px-4 py-3.5 text-right font-semibold text-slate-700">
-                        {m.avgResponseMinutes} min
+                        {formatSlaMinutes(m.avgResponseMinutes)}
                       </td>
 
                       {allowActions && (
