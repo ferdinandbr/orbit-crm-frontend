@@ -380,6 +380,8 @@ export interface Lead {
   valueCents: number;
   ownerUserId: string | null;
   ownerKind: AssigneeKind;
+  /** Dono definido à mão no Kanban: o card não segue o responsável da conversa. */
+  ownerSetManually?: boolean;
   tags: string[];
   lostReason?: string;
   /** ISO — quando entrou na etapa de finalização. */

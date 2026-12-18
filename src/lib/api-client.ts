@@ -332,6 +332,19 @@ export const apiClient = {
     });
   },
 
+  /** Dono do card: "manual" (deixa de seguir a conversa) ou "follow" (volta a seguir). */
+  setLeadOwner(
+    leadId: string,
+    input:
+      | { mode: "manual"; ownerKind: "user" | "ai" | null; ownerUserId: string | null }
+      | { mode: "follow" },
+  ): Promise<void> {
+    return apiRequest(`/leads/${leadId}/owner`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    });
+  },
+
   deleteLead(leadId: string): Promise<void> {
     return apiRequest(`/leads/${leadId}`, { method: "DELETE" });
   },
