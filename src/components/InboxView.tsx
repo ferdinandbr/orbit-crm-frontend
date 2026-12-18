@@ -932,9 +932,13 @@ export function InboxView({
                             type="button"
                             onClick={async () => {
                               setShowHeaderMenu(false);
-                              await apiClient.patchConversation(activeConv.id, {
-                                status: activeConv.status === "resolved" ? "open" : "resolved",
-                              });
+                              try {
+                                await apiClient.patchConversation(activeConv.id, {
+                                  status: activeConv.status === "resolved" ? "open" : "resolved",
+                                });
+                              } catch (err) {
+                                onNotify(err instanceof Error ? err.message : "Não foi possível alterar a conversa.");
+                              }
                               await onRefreshState();
                             }}
                             className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50"
@@ -1596,7 +1600,12 @@ export function InboxView({
                 <button
                   type="button"
                   onClick={async () => {
-                    await apiClient.patchConversation(activeConv.id, { aiPaused: !activeConv.aiPaused });
+                    try {
+                      await apiClient.patchConversation(activeConv.id, { aiPaused: !activeConv.aiPaused });
+                    } catch (err) {
+                      // Ex.: conversa com atendente — a IA só volta transferindo para ela.
+                      onNotify(err instanceof Error ? err.message : "Não foi possível alterar a IA.");
+                    }
                     await onRefreshState();
                   }}
                   className={cn(
