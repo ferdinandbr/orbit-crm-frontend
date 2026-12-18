@@ -121,51 +121,112 @@ export function useRealtimeEvent<T>(event: RealtimeEventName, handler: (data: T)
   useEffect(() => onRealtime(event, (d) => ref.current(d as T)), [event]);
 }
 
+export interface RefreshThrottle {
+  /** Um evento chegou. */
+  trigger(): void;
+  /** A aba voltou a ficar visível: roda o que ficou pendente. */
+  onVisible(): void;
+  dispose(): void;
+}
+
 /**
- * Hook: recarrega os dados quando o evento chega, agrupando rajadas: no máximo
- * um recarregamento por janela (`delayMs`, padrão 1,5 s). Com a aba oculta o
- * evento só marca "pendente" e o recarregamento acontece quando a aba volta a
- * ficar visível (o polling também pausa com a aba oculta). O polling continua
- * como reserva.
+ * Agrupa recarregamentos: o primeiro evento recarrega na hora (início da
+ * janela) e no máximo um recarregamento começa a cada `intervalMs`. Eventos
+ * dentro da janela, durante um recarregamento em andamento ou com a aba oculta
+ * marcam "pendente"; o pendente roda uma vez quando a janela fecha, quando o
+ * recarregamento em andamento termina ou quando a aba volta — nunca dois ao
+ * mesmo tempo.
+ */
+export function createRefreshThrottle(opts: {
+  intervalMs: number;
+  run: () => Promise<void> | void;
+  isHidden: () => boolean;
+  now?: () => number;
+}): RefreshThrottle {
+  const now = opts.now ?? (() => Date.now());
+  let lastStart = Number.NEGATIVE_INFINITY;
+  let inFlight = false;
+  let pending = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let disposed = false;
+
+  const fire = (): void => {
+    if (disposed) return;
+    if (opts.isHidden() || inFlight) {
+      pending = true;
+      return;
+    }
+    if (timer) return; // já agendado para o fim da janela
+    const wait = lastStart + opts.intervalMs - now();
+    if (wait > 0) {
+      pending = true;
+      timer = setTimeout(() => {
+        timer = null;
+        fire();
+      }, wait);
+      return;
+    }
+    pending = false;
+    inFlight = true;
+    lastStart = now();
+    let result: Promise<void> | void;
+    try {
+      result = opts.run();
+    } catch {
+      result = undefined;
+    }
+    void Promise.resolve(result)
+      .catch(() => {})
+      .finally(() => {
+        inFlight = false;
+        if (pending) fire();
+      });
+  };
+
+  return {
+    trigger: fire,
+    onVisible: () => {
+      if (pending) fire();
+    },
+    dispose: () => {
+      disposed = true;
+      if (timer) clearTimeout(timer);
+      timer = null;
+    },
+  };
+}
+
+/**
+ * Hook: recarrega os dados quando o evento chega, no início da janela e no
+ * máximo uma vez a cada `delayMs` (padrão 1,5 s), sem sobrepor recarregamentos
+ * (`createRefreshThrottle`). Com a aba oculta o evento só marca "pendente" e o
+ * recarregamento acontece quando a aba volta a ficar visível (o polling também
+ * pausa com a aba oculta). O polling continua como reserva.
  */
 export function useRealtimeRefresh(event: RealtimeEventName, refresh: () => Promise<void> | void, delayMs = 1500): void {
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pending = useRef(false);
-
-  const schedule = useRef(() => {});
-  schedule.current = () => {
-    if (timer.current) return;
-    timer.current = setTimeout(() => {
-      timer.current = null;
-      if (isDocumentHidden()) {
-        pending.current = true;
-        return;
-      }
-      pending.current = false;
-      void refreshRef.current();
-    }, delayMs);
-  };
+  const throttle = useRef<RefreshThrottle | null>(null);
 
   useEffect(() => {
+    const t = createRefreshThrottle({
+      intervalMs: delayMs,
+      run: () => refreshRef.current(),
+      isHidden: isDocumentHidden,
+    });
+    throttle.current = t;
     const onVisibility = () => {
-      if (!isDocumentHidden() && pending.current) schedule.current();
+      if (!isDocumentHidden()) t.onVisible();
     };
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
       document.removeEventListener("visibilitychange", onVisibility);
-      if (timer.current) clearTimeout(timer.current);
+      t.dispose();
+      if (throttle.current === t) throttle.current = null;
     };
-  }, []);
+  }, [delayMs]);
 
-  useRealtimeEvent(event, () => {
-    if (isDocumentHidden()) {
-      pending.current = true;
-      return;
-    }
-    schedule.current();
-  });
+  useRealtimeEvent(event, () => throttle.current?.trigger());
 }
 
 function isDocumentHidden(): boolean {
