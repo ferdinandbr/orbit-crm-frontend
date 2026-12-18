@@ -122,24 +122,52 @@ export function useRealtimeEvent<T>(event: RealtimeEventName, handler: (data: T)
 }
 
 /**
- * Hook: recarrega os dados quando o evento chega, agrupando rajadas (vários
- * eventos seguidos viram um só recarregamento). O polling continua como reserva.
+ * Hook: recarrega os dados quando o evento chega, agrupando rajadas: no máximo
+ * um recarregamento por janela (`delayMs`, padrão 1,5 s). Com a aba oculta o
+ * evento só marca "pendente" e o recarregamento acontece quando a aba volta a
+ * ficar visível (o polling também pausa com a aba oculta). O polling continua
+ * como reserva.
  */
-export function useRealtimeRefresh(event: RealtimeEventName, refresh: () => Promise<void> | void, delayMs = 400): void {
+export function useRealtimeRefresh(event: RealtimeEventName, refresh: () => Promise<void> | void, delayMs = 1500): void {
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(
-    () => () => {
-      if (timer.current) clearTimeout(timer.current);
-    },
-    [],
-  );
-  useRealtimeEvent(event, () => {
+  const pending = useRef(false);
+
+  const schedule = useRef(() => {});
+  schedule.current = () => {
     if (timer.current) return;
     timer.current = setTimeout(() => {
       timer.current = null;
+      if (isDocumentHidden()) {
+        pending.current = true;
+        return;
+      }
+      pending.current = false;
       void refreshRef.current();
     }, delayMs);
+  };
+
+  useEffect(() => {
+    const onVisibility = () => {
+      if (!isDocumentHidden() && pending.current) schedule.current();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      if (timer.current) clearTimeout(timer.current);
+    };
+  }, []);
+
+  useRealtimeEvent(event, () => {
+    if (isDocumentHidden()) {
+      pending.current = true;
+      return;
+    }
+    schedule.current();
   });
+}
+
+function isDocumentHidden(): boolean {
+  return typeof document !== "undefined" && document.visibilityState === "hidden";
 }
