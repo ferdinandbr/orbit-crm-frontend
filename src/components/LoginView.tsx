@@ -217,7 +217,7 @@ export function LoginView({ onAuthenticated }: LoginViewProps) {
                     </span>
                   </div>
                   <div className="flex items-center justify-between rounded-lg bg-white px-2.5 py-1.5 shadow-sm">
-                    <span className="font-semibold text-slate-800">Grupo Vanguarda · Evolution Anti-Ban</span>
+                    <span className="font-semibold text-slate-800">Grupo Vanguarda · QR Code Anti-Ban</span>
                     <span className="rounded-full bg-amber-100 px-2 py-0.5 font-bold text-amber-700">
                       Proposta
                     </span>
@@ -270,7 +270,7 @@ export function LoginView({ onAuthenticated }: LoginViewProps) {
               <div className="mt-3 space-y-1 text-[10px] text-slate-600">
                 <div className="flex items-center justify-between">
                   <span className="flex items-center gap-1.5">
-                    <span className="h-2 w-2 rounded-full bg-[#16A34A]" /> Evolution
+                    <span className="h-2 w-2 rounded-full bg-[#16A34A]" /> QR Code
                   </span>
                   <span className="font-bold text-slate-800">3.920</span>
                 </div>

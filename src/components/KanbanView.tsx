@@ -503,7 +503,10 @@ export function KanbanView({
 
               <div className="thin-scrollbar flex-1 space-y-2.5 overflow-y-auto p-3">
                 {colLeads.map((lead) => {
-                  const ownerMember = members.find((m) => m.id === lead.ownerUserId);
+                  const ownerMember =
+                    lead.ownerUserId && currentUser.id === lead.ownerUserId
+                      ? currentUser
+                      : members.find((m) => m.id === lead.ownerUserId);
                   const doneTasks = lead.tasks.filter((t) => t.done).length;
                   // Card finalizado só se move por quem pode retirá-lo da finalização.
                   const canMoveThis = canMoveLeads && (!stage.isFinal || canUnfinalizeLeads);

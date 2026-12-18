@@ -6,9 +6,9 @@ import type { ChannelCapabilities, ChannelProvider } from "./types";
  * consultam `getChannelCapabilities(provider)` para saber o que o transporte permite.
  */
 export const CHANNEL_CAPABILITIES: Record<ChannelProvider, ChannelCapabilities> = {
-  evolution: {
-    provider: "evolution",
-    label: "Evolution API (QR Code / Baileys)",
+  astra: {
+    provider: "astra",
+    label: "WhatsApp (QR Code)",
     freeformOutsideWindow: true,
     requiresTemplates: false,
     canManageTemplates: false,
@@ -18,6 +18,7 @@ export const CHANNEL_CAPABILITIES: Record<ChannelProvider, ChannelCapabilities> 
     groups: "full",
     costPerMessage: false,
     canEditSentMessage: true,
+    voiceCalls: true,
   },
   meta_cloud: {
     provider: "meta_cloud",
@@ -31,6 +32,7 @@ export const CHANNEL_CAPABILITIES: Record<ChannelProvider, ChannelCapabilities> 
     groups: "limited",
     costPerMessage: true,
     canEditSentMessage: false,
+    voiceCalls: false,
   },
 };
 

@@ -1,6 +1,7 @@
 "use client";
 
 import { InboxView } from "@/components/InboxView";
+import { useCalls } from "@/components/calls/CallManager";
 import { useWorkspace } from "@/components/workspace/WorkspaceContext";
 
 export default function InboxPage() {
@@ -14,6 +15,7 @@ export default function InboxPage() {
     notify,
     navigateTo,
   } = useWorkspace();
+  const { startCall } = useCalls();
 
   return (
     <InboxView
@@ -40,6 +42,8 @@ export default function InboxPage() {
       canViewLeads={can("leads:view")}
       canEditLeads={can("leads:edit")}
       canMoveLeads={can("leads:move")}
+      canCall={can("calls:use")}
+      onStartCall={(conversationId) => void startCall(conversationId)}
       onSelectConversation={setSelectedConversationId}
       onOpenKanban={() => navigateTo("kanban")}
       onRefreshState={loadState}

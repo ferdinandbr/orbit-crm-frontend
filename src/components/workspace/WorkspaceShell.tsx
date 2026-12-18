@@ -19,12 +19,14 @@ import {
   Users,
 } from "lucide-react";
 import { LoginView } from "@/components/LoginView";
+import { CallProvider } from "@/components/calls/CallManager";
 import {
   apiClient,
   getStoredToken,
   UnauthorizedError,
   type AuthSession,
 } from "@/lib/api-client";
+import { connectRealtime, disconnectRealtime } from "@/lib/realtime-socket";
 import type { PresenceStatus, TenantStateResponse } from "@/lib/types";
 import { NAV_ITEMS, navForPath, navPath, type NavKey } from "@/lib/nav";
 import { cn, getInitials } from "@/lib/utils";
@@ -118,6 +120,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
   };
 
   const handleLogout = () => {
+    disconnectRealtime();
     apiClient.logout();
     setAuthenticated(false);
     setState(null);
@@ -168,6 +171,14 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
       router.replace(firstAllowed.path);
     }
   }, [state, pathname, routeAllowed, can, router]);
+
+  // Tempo real (ligações e pareamento do QR Code): conecta ao serviço de socket
+  // enquanto autenticado. Sem NEXT_PUBLIC_SOCKET_URL é no-op (fica o polling).
+  useEffect(() => {
+    if (!authenticated) return;
+    connectRealtime();
+  }, [authenticated]);
+  useEffect(() => () => disconnectRealtime(), []);
 
   // Auto-refresh: mantém os dados em dia sem recarregar a página (polling leve
   // + ao voltar o foco para a aba). Não dispara skeleton (o estado já existe).
@@ -288,6 +299,14 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
 
   return (
     <WorkspaceContext.Provider value={ctxValue}>
+      <CallProvider
+        enabled={can("calls:use")}
+        currentUserId={currentUser.id}
+        notify={notify}
+        onRefresh={loadState}
+        onOpenConversation={openConversation}
+        channels={(state?.channels ?? []).filter((c) => c.provider === "astra" && c.status === "connected")}
+      >
       <div className="flex h-screen flex-row overflow-hidden bg-slate-50">
         <aside
           className={cn(
@@ -458,11 +477,18 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
         </div>
 
         {toastMsg && (
-          <div className="fixed bottom-5 right-5 z-50 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white shadow-xl">
+          <div
+            className={cn(
+              "fixed right-5 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white shadow-xl",
+              // Com ligações, o canto é do discador: o aviso sobe e fica por cima dele.
+              can("calls:use") ? "bottom-20 z-[70]" : "bottom-5 z-50",
+            )}
+          >
             {toastMsg}
           </div>
         )}
       </div>
+      </CallProvider>
     </WorkspaceContext.Provider>
   );
 }

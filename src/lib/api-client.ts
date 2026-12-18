@@ -1,4 +1,5 @@
 import type {
+  DialContact,
   AgentTurnResult,
   AudioTurnResult,
   AiAgentConfig,
@@ -7,8 +8,9 @@ import type {
   ChannelSession,
   ConversationStatus,
   DashboardSummary,
-  EvolutionAntiBanConfig,
-  EvolutionSecretTtl,
+  WhatsAppAntiBanConfig,
+  CallEventPayload,
+  ChannelPairingView,
   Automation,
   AutomationAudience,
   AutomationStatus,
@@ -481,24 +483,85 @@ export const apiClient = {
     });
   },
 
-  getEvolutionQr(channelId: string): Promise<{ status: string; qrImageBase64: string | null }> {
-    return apiRequest<{ status: string; qrImageBase64: string | null }>(`/channels/${channelId}/qr`);
+  /** Conexão QR Code: inicia o pareamento (QR pelo socket ou código pelo número). */
+  connectQrChannel(
+    channelId: string,
+    payload: { mode: "qr" | "code"; phone?: string },
+  ): Promise<ChannelPairingView> {
+    return apiRequest<ChannelPairingView>(`/channels/${channelId}/connect`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
   },
 
-  regenerateEvolutionWebhookSecret(
-    channelId: string,
-    ttl: EvolutionSecretTtl,
-  ): Promise<{ secret: string; expiresAt: string | null }> {
-    return apiRequest<{ secret: string; expiresAt: string | null }>(
-      `/channels/${channelId}/evolution/webhook-secret`,
-      { method: "POST", body: JSON.stringify({ ttl }) },
-    );
+  /** Conexão QR Code: último QR/código e estado atual (fallback do socket). */
+  getQrPairing(channelId: string): Promise<ChannelPairingView> {
+    return apiRequest<ChannelPairingView>(`/channels/${channelId}/qr`);
+  },
+
+  /** Ressincroniza o secret do webhook da sessão Astra (Astra + banco). */
+  resyncChannelWebhook(channelId: string): Promise<{ synced: boolean }> {
+    return apiRequest<{ synced: boolean }>(`/channels/${channelId}/webhook/resync`, { method: "POST" });
+  },
+
+  // ─── Ligações de voz (QR Code) ───
+  startCall(conversationId: string): Promise<CallEventPayload> {
+    return apiRequest<CallEventPayload>(`/conversations/${conversationId}/call`, { method: "POST" });
+  },
+
+  /** Discador: busca contatos por nome ou telefone. */
+  searchDialContacts(q: string): Promise<DialContact[]> {
+    return apiRequest<DialContact[]>(`/calls/contacts?q=${encodeURIComponent(q)}`);
+  },
+
+  /** Discador: liga para um número digitado (acha/cria contato e conversa). */
+  dialCall(phone: string, channelId?: string): Promise<CallEventPayload> {
+    return apiRequest<CallEventPayload>("/calls/dial", {
+      method: "POST",
+      body: JSON.stringify(channelId ? { phone, channelId } : { phone }),
+    });
+  },
+
+  getActiveCalls(): Promise<CallEventPayload[]> {
+    return apiRequest<CallEventPayload[]>("/calls/active");
+  },
+
+  acceptCall(callId: string): Promise<CallEventPayload> {
+    return apiRequest<CallEventPayload>(`/calls/${encodeURIComponent(callId)}/accept`, { method: "POST" });
+  },
+
+  rejectCall(callId: string): Promise<void> {
+    return apiRequest(`/calls/${encodeURIComponent(callId)}/reject`, { method: "POST" });
+  },
+
+  muteCall(callId: string, muted: boolean): Promise<void> {
+    return apiRequest(`/calls/${encodeURIComponent(callId)}/mute`, {
+      method: "POST",
+      body: JSON.stringify({ muted }),
+    });
+  },
+
+  /** Troca de SDP (offer do navegador → answer do servidor), via backend. */
+  negotiateCallAudio(callId: string, sdpOffer: string): Promise<{ sdpAnswer: string }> {
+    return apiRequest<{ sdpAnswer: string }>(`/calls/${encodeURIComponent(callId)}/webrtc`, {
+      method: "POST",
+      body: JSON.stringify({ sdpOffer }),
+    });
+  },
+
+  /** URL do proxy WebSocket (PCM16 16kHz) no backend para fallback quando WebRTC/UDP falha. */
+  getCallAudioWsUrl(callId: string): string {
+    const wsBase = API_BASE_URL.replace(/^https:\/\//i, "wss://").replace(/^http:\/\//i, "ws://");
+    const token = getStoredToken() ?? "";
+    return `${wsBase}/calls/${encodeURIComponent(callId)}/ws?token=${encodeURIComponent(token)}`;
+  },
+
+  hangupCall(callId: string): Promise<void> {
+    return apiRequest(`/calls/${encodeURIComponent(callId)}`, { method: "DELETE" });
   },
 
   async testChannelConnection(
-    payload:
-      | { provider: "evolution"; baseUrl: string; instanceName: string; apiKey?: string }
-      | { provider: "meta_cloud"; phoneNumberId: string; wabaId: string; accessToken: string },
+    payload: { provider: "meta_cloud"; phoneNumberId: string; wabaId: string; accessToken: string },
   ): Promise<{
     ok: boolean;
     mode?: string;
