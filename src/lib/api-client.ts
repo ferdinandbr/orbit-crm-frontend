@@ -82,12 +82,14 @@ export class ApiError extends Error {
 }
 
 /**
- * Resultado de desativar/excluir um membro: redistribuição concluída (200) ou
- * ainda em andamento em segundo plano (202).
+ * Resultado de desativar/excluir um membro: redistribuição concluída (200),
+ * parada porque o membro voltou a ficar ativo no meio (200, "stopped") ou ainda
+ * em andamento em segundo plano (202).
  */
 export interface MemberRedistributionResult {
   redistribution?:
     | { status: "done" }
+    | { status: "stopped" }
     | { status: "in_progress"; pendingConversations: number };
 }
 

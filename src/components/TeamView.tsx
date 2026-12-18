@@ -37,6 +37,19 @@ function redistributionInBackgroundText(result: MemberRedistributionResult | und
     : "A redistribuição dos atendimentos continua em segundo plano.";
 }
 
+/** "stopped": o membro voltou a ficar ativo (outra pessoa) antes de a redistribuição terminar. */
+function redistributionStopped(result: MemberRedistributionResult | undefined): boolean {
+  return result?.redistribution?.status === "stopped";
+}
+
+/**
+ * 503 da redistribuição: a alteração do membro FOI salva e o restante é retomado
+ * pelo servidor — fecha o modal e recarrega a lista, com a mensagem do servidor.
+ */
+function isMemberSavedButPending(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 503;
+}
+
 interface TeamViewProps {
   organization: Organization;
   currentUser: TeamMember;
@@ -261,12 +274,18 @@ export function TeamView({
 
     setSavingEdit(true);
     try {
-      await apiClient.updateTeamMember(editTarget.id, patch);
+      // Membro inativo: salvar também retoma a redistribuição pendente dele (202/503).
+      const result = await apiClient.updateTeamMember(editTarget.id, patch);
+      const background = redistributionInBackgroundText(result);
       setEditTarget(null);
       await onRefreshState();
-      onNotify("Dados do usuário atualizados.");
+      onNotify(background ? `Dados do usuário atualizados. ${background}` : "Dados do usuário atualizados.");
     } catch (err) {
       onNotify(err instanceof Error ? err.message : "Erro ao atualizar usuário.");
+      if (isMemberSavedButPending(err)) {
+        setEditTarget(null);
+        await onRefreshState();
+      }
     } finally {
       setSavingEdit(false);
     }
@@ -308,7 +327,9 @@ export function TeamView({
           ? `${toggleTarget.name} foi reativado(a).`
           : background
             ? `${toggleTarget.name} foi desativado(a). ${background}`
-            : `${toggleTarget.name} foi desativado(a) e seus atendimentos foram redistribuídos.`,
+            : redistributionStopped(result)
+              ? `${toggleTarget.name} foi desativado(a), mas foi reativado(a) antes de a redistribuição terminar; os atendimentos restantes continuam com ele(a).`
+              : `${toggleTarget.name} foi desativado(a) e seus atendimentos foram redistribuídos.`,
       );
       setToggleTarget(null);
       await onRefreshState();
@@ -316,7 +337,7 @@ export function TeamView({
       onNotify(err instanceof Error ? err.message : "Erro ao atualizar status do usuário.");
       // 503: o membro foi salvo e a redistribuição continua pendente (o servidor
       // retoma sozinho) — fecha o modal e recarrega a lista.
-      if (err instanceof ApiError && err.status === 503) {
+      if (isMemberSavedButPending(err)) {
         setToggleTarget(null);
         await onRefreshState();
       }
@@ -334,13 +355,15 @@ export function TeamView({
       onNotify(
         background
           ? `${deleteTarget.name} excluído(a) e removido(a) da listagem. ${background}`
-          : `${deleteTarget.name} excluído(a) e removido(a) da listagem.`,
+          : redistributionStopped(result)
+            ? `${deleteTarget.name} foi excluído(a), mas voltou à equipe antes de a redistribuição terminar; os atendimentos restantes continuam com ele(a).`
+            : `${deleteTarget.name} excluído(a) e removido(a) da listagem.`,
       );
       setDeleteTarget(null);
       await onRefreshState();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : "Erro ao excluir usuário.");
-      if (err instanceof ApiError && err.status === 503) {
+      if (isMemberSavedButPending(err)) {
         setDeleteTarget(null);
         await onRefreshState();
       }
@@ -542,6 +565,7 @@ export function TeamView({
                                 onNotify(`Perfil de ${m.name} atualizado.`);
                               } catch (err) {
                                 onNotify(err instanceof Error ? err.message : "Erro ao alterar o perfil.");
+                                if (isMemberSavedButPending(err)) await onRefreshState();
                               }
                             }}
                             className="bg-transparent text-xs font-semibold text-slate-800 focus:outline-none disabled:cursor-not-allowed disabled:text-slate-400"
@@ -595,6 +619,7 @@ export function TeamView({
                               onNotify(
                                 err instanceof Error ? err.message : "Erro ao atualizar status operacional.",
                               );
+                              if (isMemberSavedButPending(err)) await onRefreshState();
                             }
                           }}
                           className={cn(
