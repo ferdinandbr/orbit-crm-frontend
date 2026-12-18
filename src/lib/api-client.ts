@@ -71,6 +71,26 @@ export class UnauthorizedError extends Error {
   }
 }
 
+/** Erro HTTP da API com o status (ex.: 503 de redistribuição incompleta). */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * Resultado de desativar/excluir um membro: redistribuição concluída (200) ou
+ * ainda em andamento em segundo plano (202).
+ */
+export interface MemberRedistributionResult {
+  redistribution?:
+    | { status: "done" }
+    | { status: "in_progress"; pendingConversations: number };
+}
+
 export function getStoredToken(): string | null {
   if (typeof window === "undefined") return null;
   return window.localStorage.getItem(TOKEN_STORAGE_KEY);
@@ -108,7 +128,7 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
     throw new UnauthorizedError(json.error ?? "Sessão expirada.");
   }
   if (!res.ok || !json.ok) {
-    throw new Error(json.error ?? `HTTP ${res.status}`);
+    throw new ApiError(json.error ?? `HTTP ${res.status}`, res.status);
   }
   return json.data as T;
 }
@@ -440,15 +460,15 @@ export const apiClient = {
       password?: string;
       avatarUrl?: string | null;
     },
-  ): Promise<void> {
-    return apiRequest(`/team/${memberId}`, {
+  ): Promise<MemberRedistributionResult | undefined> {
+    return apiRequest<MemberRedistributionResult | undefined>(`/team/${memberId}`, {
       method: "PATCH",
       body: JSON.stringify(patch),
     });
   },
 
-  deleteTeamMember(memberId: string): Promise<void> {
-    return apiRequest(`/team/${memberId}`, { method: "DELETE" });
+  deleteTeamMember(memberId: string): Promise<MemberRedistributionResult | undefined> {
+    return apiRequest<MemberRedistributionResult | undefined>(`/team/${memberId}`, { method: "DELETE" });
   },
 
   createRole(payload: {

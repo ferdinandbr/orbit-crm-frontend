@@ -24,9 +24,18 @@ import {
   X,
 } from "lucide-react";
 import { optimizeAvatarImage } from "@/components/ProfileView";
-import { apiClient } from "@/lib/api-client";
+import { ApiError, apiClient, type MemberRedistributionResult } from "@/lib/api-client";
 import type { Organization, PresenceStatus, RoleDef, RoutingMode, TeamMember } from "@/lib/types";
 import { cn, getInitials } from "@/lib/utils";
+
+/** 202: parte dos atendimentos ainda está sendo redistribuída em segundo plano. */
+function redistributionInBackgroundText(result: MemberRedistributionResult | undefined): string | null {
+  const r = result?.redistribution;
+  if (r?.status !== "in_progress") return null;
+  return r.pendingConversations > 0
+    ? `${r.pendingConversations} atendimento(s) ainda estão sendo redistribuídos em segundo plano.`
+    : "A redistribuição dos atendimentos continua em segundo plano.";
+}
 
 interface TeamViewProps {
   organization: Organization;
@@ -292,16 +301,25 @@ export function TeamView({
     const nextActive = !toggleTarget.isActive;
     setToggling(true);
     try {
-      await apiClient.updateTeamMember(toggleTarget.id, { isActive: nextActive });
+      const result = await apiClient.updateTeamMember(toggleTarget.id, { isActive: nextActive });
+      const background = redistributionInBackgroundText(result);
       onNotify(
         nextActive
           ? `${toggleTarget.name} foi reativado(a).`
-          : `${toggleTarget.name} foi desativado(a) e seus atendimentos foram redistribuídos.`,
+          : background
+            ? `${toggleTarget.name} foi desativado(a). ${background}`
+            : `${toggleTarget.name} foi desativado(a) e seus atendimentos foram redistribuídos.`,
       );
       setToggleTarget(null);
       await onRefreshState();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : "Erro ao atualizar status do usuário.");
+      // 503: o membro foi salvo e a redistribuição continua pendente (o servidor
+      // retoma sozinho) — fecha o modal e recarrega a lista.
+      if (err instanceof ApiError && err.status === 503) {
+        setToggleTarget(null);
+        await onRefreshState();
+      }
     } finally {
       setToggling(false);
     }
@@ -311,12 +329,21 @@ export function TeamView({
     if (!deleteTarget) return;
     setDeleting(true);
     try {
-      await apiClient.deleteTeamMember(deleteTarget.id);
-      onNotify(`${deleteTarget.name} excluído(a) e removido(a) da listagem.`);
+      const result = await apiClient.deleteTeamMember(deleteTarget.id);
+      const background = redistributionInBackgroundText(result);
+      onNotify(
+        background
+          ? `${deleteTarget.name} excluído(a) e removido(a) da listagem. ${background}`
+          : `${deleteTarget.name} excluído(a) e removido(a) da listagem.`,
+      );
       setDeleteTarget(null);
       await onRefreshState();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : "Erro ao excluir usuário.");
+      if (err instanceof ApiError && err.status === 503) {
+        setDeleteTarget(null);
+        await onRefreshState();
+      }
     } finally {
       setDeleting(false);
     }
