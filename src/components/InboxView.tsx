@@ -37,6 +37,7 @@ import {
   Zap,
 } from "lucide-react";
 import { AudioBubblePlayer } from "@/components/AudioBubblePlayer";
+import { useRealtimeRefresh } from "@/lib/realtime-socket";
 import { FinalMoveConfirmModal, LostReasonModal } from "@/components/KanbanModals";
 import { apiClient } from "@/lib/api-client";
 import { getChannelCapabilities } from "@/lib/channel-capabilities";
@@ -165,6 +166,9 @@ export function InboxView({
   onRefreshState,
   onNotify,
 }: InboxViewProps) {
+  // Tempo real: conversa assumida/transferida/encerrada (por outra pessoa, IA ou
+  // automação) → recarrega na hora; o polling segue como reserva.
+  useRealtimeRefresh("conversation:updated", onRefreshState);
   const [searchQuery, setSearchQuery] = useState("");
   // Mudança de etapa pelo painel do negócio: mesmas regras do Kanban
   // (confirmação para finalizar, motivo obrigatório na perda).

@@ -17,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { apiClient, type StageInput } from "@/lib/api-client";
+import { useRealtimeRefresh } from "@/lib/realtime-socket";
 import type { AiAgentConfig, Lead, Organization, Pipeline, Stage, TeamMember } from "@/lib/types";
 import { cn, formatCurrencyBRL } from "@/lib/utils";
 import {
@@ -74,6 +75,9 @@ export function KanbanView({
   const [selectedPipelineId, setSelectedPipelineId] = useState<string>(
     pipelines.find((p) => p.isDefault)?.id ?? pipelines[0]?.id ?? "",
   );
+  // Tempo real: conversa assumida/transferida/encerrada (por outra pessoa, IA ou
+  // automação) → recarrega na hora; o polling segue como reserva.
+  useRealtimeRefresh("conversation:updated", onRefreshState);
   const [search, setSearch] = useState("");
   const [ownerFilter, setOwnerFilter] = useState<string>("all");
   const [draggingLeadId, setDraggingLeadId] = useState<string | null>(null);

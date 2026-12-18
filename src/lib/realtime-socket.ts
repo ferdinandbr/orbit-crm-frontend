@@ -3,7 +3,8 @@
 // =============================================================================
 // Conexão com o serviço de tempo real (realtime-service, socket.io).
 // - Autentica com o mesmo token do login (auth.token no handshake).
-// - Só RECEBE eventos (ligações e pareamento do QR Code); ações seguem no REST.
+// - Só RECEBE eventos (ligações, pareamento do QR Code e conversas alteradas);
+//   ações seguem no REST.
 // - Sem NEXT_PUBLIC_SOCKET_URL, nada conecta e as telas usam o polling.
 // =============================================================================
 
@@ -22,7 +23,9 @@ export type RealtimeEventName =
   | "call:peer-mute"
   | "call:webrtc-failed"
   | "channel:qr"
-  | "channel:state";
+  | "channel:state"
+  /** Responsável/status de uma conversa mudou (serviço de conversa). data: { conversationId } */
+  | "conversation:updated";
 
 type Handler = (data: unknown) => void;
 
@@ -40,6 +43,7 @@ const ALL_EVENTS: RealtimeEventName[] = [
   "call:webrtc-failed",
   "channel:qr",
   "channel:state",
+  "conversation:updated",
 ];
 
 function notifyConnection(connected: boolean): void {
@@ -115,4 +119,27 @@ export function useRealtimeEvent<T>(event: RealtimeEventName, handler: (data: T)
   const ref = useRef(handler);
   ref.current = handler;
   useEffect(() => onRealtime(event, (d) => ref.current(d as T)), [event]);
+}
+
+/**
+ * Hook: recarrega os dados quando o evento chega, agrupando rajadas (vários
+ * eventos seguidos viram um só recarregamento). O polling continua como reserva.
+ */
+export function useRealtimeRefresh(event: RealtimeEventName, refresh: () => Promise<void> | void, delayMs = 400): void {
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (timer.current) clearTimeout(timer.current);
+    },
+    [],
+  );
+  useRealtimeEvent(event, () => {
+    if (timer.current) return;
+    timer.current = setTimeout(() => {
+      timer.current = null;
+      void refreshRef.current();
+    }, delayMs);
+  });
 }
