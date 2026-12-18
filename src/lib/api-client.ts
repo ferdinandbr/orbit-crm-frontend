@@ -217,10 +217,14 @@ export const apiClient = {
     });
   },
 
-  claimConversation(conversationId: string): Promise<void> {
+  /**
+   * Assume a conversa. `expectedAssignedToUserId`: o responsável que a tela
+   * mostrava — se outra pessoa assumiu nesse meio tempo, o servidor recusa (409).
+   */
+  claimConversation(conversationId: string, expectedAssignedToUserId?: string | null): Promise<void> {
     return apiRequest(`/conversations/${conversationId}/claim`, {
       method: "POST",
-      body: JSON.stringify({}),
+      body: JSON.stringify(expectedAssignedToUserId !== undefined ? { expectedAssignedToUserId } : {}),
     });
   },
 

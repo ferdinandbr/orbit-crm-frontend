@@ -839,9 +839,13 @@ export function InboxView({
                             type="button"
                             onClick={async () => {
                               setShowHeaderMenu(false);
-                              await apiClient.claimConversation(activeConv.id);
+                              try {
+                                await apiClient.claimConversation(activeConv.id, activeConv.assignedToUserId ?? null);
+                                onNotify("Conversa assumida!");
+                              } catch (err) {
+                                onNotify(err instanceof Error ? err.message : "Não foi possível assumir a conversa.");
+                              }
                               await onRefreshState();
-                              onNotify("Conversa assumida!");
                             }}
                             className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-emerald-700 hover:bg-emerald-50"
                           >
@@ -875,9 +879,13 @@ export function InboxView({
                                   onClick={async () => {
                                     setShowHeaderMenu(false);
                                     setShowTransferMenu(false);
-                                    await apiClient.transferConversation(activeConv.id, null, "ai");
+                                    try {
+                                      await apiClient.transferConversation(activeConv.id, null, "ai");
+                                      onNotify("Transferida para Agente de IA.");
+                                    } catch (err) {
+                                      onNotify(err instanceof Error ? err.message : "Não foi possível transferir.");
+                                    }
                                     await onRefreshState();
-                                    onNotify("Transferida para Agente de IA.");
                                   }}
                                   className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium text-violet-700 hover:bg-violet-50"
                                 >
@@ -891,9 +899,13 @@ export function InboxView({
                                     onClick={async () => {
                                       setShowHeaderMenu(false);
                                       setShowTransferMenu(false);
-                                      await apiClient.transferConversation(activeConv.id, m.id, "user");
+                                      try {
+                                        await apiClient.transferConversation(activeConv.id, m.id, "user");
+                                        onNotify(`Transferida para ${m.name}.`);
+                                      } catch (err) {
+                                        onNotify(err instanceof Error ? err.message : "Não foi possível transferir.");
+                                      }
                                       await onRefreshState();
-                                      onNotify(`Transferida para ${m.name}.`);
                                     }}
                                     className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs text-slate-700 hover:bg-slate-100"
                                   >
