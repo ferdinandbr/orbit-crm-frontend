@@ -12,7 +12,7 @@ export default function ConfiguracoesPage() {
       metaTemplates={state.metaTemplates}
       onRefreshState={loadState}
       onNotify={notify}
-      canEditEvolutionConfig={can("channels:evolution:create")}
+      canCreateQrChannel={can("channels:qr:create")}
       canCreateMetaChannel={can("channels:meta:create")}
       canEditChannels={can("channels:edit")}
       canDisconnectChannel={can("channels:disconnect")}

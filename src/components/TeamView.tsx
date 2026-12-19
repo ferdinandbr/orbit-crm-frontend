@@ -24,9 +24,31 @@ import {
   X,
 } from "lucide-react";
 import { optimizeAvatarImage } from "@/components/ProfileView";
-import { apiClient } from "@/lib/api-client";
+import { ApiError, apiClient, type MemberRedistributionResult } from "@/lib/api-client";
 import type { Organization, PresenceStatus, RoleDef, RoutingMode, TeamMember } from "@/lib/types";
 import { cn, getInitials } from "@/lib/utils";
+
+/** 202: parte dos atendimentos ainda está sendo redistribuída em segundo plano. */
+function redistributionInBackgroundText(result: MemberRedistributionResult | undefined): string | null {
+  const r = result?.redistribution;
+  if (r?.status !== "in_progress") return null;
+  return r.pendingConversations > 0
+    ? `${r.pendingConversations} atendimento(s) ainda estão sendo redistribuídos em segundo plano.`
+    : "A redistribuição dos atendimentos continua em segundo plano.";
+}
+
+/** "stopped": o membro voltou a ficar ativo (outra pessoa) antes de a redistribuição terminar. */
+function redistributionStopped(result: MemberRedistributionResult | undefined): boolean {
+  return result?.redistribution?.status === "stopped";
+}
+
+/**
+ * 503 da redistribuição: a alteração do membro FOI salva e o restante é retomado
+ * pelo servidor — fecha o modal e recarrega a lista, com a mensagem do servidor.
+ */
+function isMemberSavedButPending(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 503;
+}
 
 interface TeamViewProps {
   organization: Organization;
@@ -252,12 +274,18 @@ export function TeamView({
 
     setSavingEdit(true);
     try {
-      await apiClient.updateTeamMember(editTarget.id, patch);
+      // Membro inativo: salvar também retoma a redistribuição pendente dele (202/503).
+      const result = await apiClient.updateTeamMember(editTarget.id, patch);
+      const background = redistributionInBackgroundText(result);
       setEditTarget(null);
       await onRefreshState();
-      onNotify("Dados do usuário atualizados.");
+      onNotify(background ? `Dados do usuário atualizados. ${background}` : "Dados do usuário atualizados.");
     } catch (err) {
       onNotify(err instanceof Error ? err.message : "Erro ao atualizar usuário.");
+      if (isMemberSavedButPending(err)) {
+        setEditTarget(null);
+        await onRefreshState();
+      }
     } finally {
       setSavingEdit(false);
     }
@@ -292,16 +320,27 @@ export function TeamView({
     const nextActive = !toggleTarget.isActive;
     setToggling(true);
     try {
-      await apiClient.updateTeamMember(toggleTarget.id, { isActive: nextActive });
+      const result = await apiClient.updateTeamMember(toggleTarget.id, { isActive: nextActive });
+      const background = redistributionInBackgroundText(result);
       onNotify(
         nextActive
           ? `${toggleTarget.name} foi reativado(a).`
-          : `${toggleTarget.name} foi desativado(a) e seus atendimentos foram redistribuídos.`,
+          : background
+            ? `${toggleTarget.name} foi desativado(a). ${background}`
+            : redistributionStopped(result)
+              ? `${toggleTarget.name} foi desativado(a), mas foi reativado(a) antes de a redistribuição terminar; os atendimentos restantes continuam com ele(a).`
+              : `${toggleTarget.name} foi desativado(a) e seus atendimentos foram redistribuídos.`,
       );
       setToggleTarget(null);
       await onRefreshState();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : "Erro ao atualizar status do usuário.");
+      // 503: o membro foi salvo e a redistribuição continua pendente (o servidor
+      // retoma sozinho) — fecha o modal e recarrega a lista.
+      if (isMemberSavedButPending(err)) {
+        setToggleTarget(null);
+        await onRefreshState();
+      }
     } finally {
       setToggling(false);
     }
@@ -311,12 +350,23 @@ export function TeamView({
     if (!deleteTarget) return;
     setDeleting(true);
     try {
-      await apiClient.deleteTeamMember(deleteTarget.id);
-      onNotify(`${deleteTarget.name} excluído(a) e removido(a) da listagem.`);
+      const result = await apiClient.deleteTeamMember(deleteTarget.id);
+      const background = redistributionInBackgroundText(result);
+      onNotify(
+        background
+          ? `${deleteTarget.name} excluído(a) e removido(a) da listagem. ${background}`
+          : redistributionStopped(result)
+            ? `${deleteTarget.name} foi excluído(a), mas voltou à equipe antes de a redistribuição terminar; os atendimentos restantes continuam com ele(a).`
+            : `${deleteTarget.name} excluído(a) e removido(a) da listagem.`,
+      );
       setDeleteTarget(null);
       await onRefreshState();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : "Erro ao excluir usuário.");
+      if (isMemberSavedButPending(err)) {
+        setDeleteTarget(null);
+        await onRefreshState();
+      }
     } finally {
       setDeleting(false);
     }
@@ -515,6 +565,7 @@ export function TeamView({
                                 onNotify(`Perfil de ${m.name} atualizado.`);
                               } catch (err) {
                                 onNotify(err instanceof Error ? err.message : "Erro ao alterar o perfil.");
+                                if (isMemberSavedButPending(err)) await onRefreshState();
                               }
                             }}
                             className="bg-transparent text-xs font-semibold text-slate-800 focus:outline-none disabled:cursor-not-allowed disabled:text-slate-400"
@@ -568,6 +619,7 @@ export function TeamView({
                               onNotify(
                                 err instanceof Error ? err.message : "Erro ao atualizar status operacional.",
                               );
+                              if (isMemberSavedButPending(err)) await onRefreshState();
                             }
                           }}
                           className={cn(

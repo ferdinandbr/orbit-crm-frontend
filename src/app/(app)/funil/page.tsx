@@ -16,6 +16,7 @@ export default function FunilPage() {
       currentUser={currentUser}
       canCreateLeads={can("leads:create")}
       canMoveLeads={can("leads:move")}
+      canEditLeads={can("leads:edit")}
       canDeleteLeads={can("leads:delete")}
       canManagePipelines={can("pipelines:manage")}
       canUnfinalizeLeads={can("leads:unfinalize")}

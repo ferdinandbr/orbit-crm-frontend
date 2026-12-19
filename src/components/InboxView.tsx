@@ -3,9 +3,12 @@
 import React, { useMemo, useState } from "react";
 import {
   AlertCircle,
+  ArrowRightLeft,
   Bot,
   CheckCheck,
+  CheckCircle2,
   CheckSquare,
+  ChevronRight,
   Clock,
   FileText,
   Loader2,
@@ -13,8 +16,14 @@ import {
   MapPin,
   MessageSquare,
   Mic,
+  MoreVertical,
+  Phone,
+  PhoneIncoming,
+  PhoneMissed,
+  PhoneOutgoing,
   Plus,
   QrCode,
+  RotateCcw,
   Search,
   Send,
   ShieldCheck,
@@ -28,6 +37,7 @@ import {
   Zap,
 } from "lucide-react";
 import { AudioBubblePlayer } from "@/components/AudioBubblePlayer";
+import { useRealtimeRefresh } from "@/lib/realtime-socket";
 import { FinalMoveConfirmModal, LostReasonModal } from "@/components/KanbanModals";
 import { apiClient } from "@/lib/api-client";
 import { getChannelCapabilities } from "@/lib/channel-capabilities";
@@ -47,7 +57,7 @@ import type {
 import { cn, formatCurrencyBRL, getInitials, isMetaWindowOpen, remainingWindowLabel } from "@/lib/utils";
 
 /**
- * Avatar do contato: usa a foto (avatarUrl, vinda da Evolution) quando houver,
+ * Avatar do contato: usa a foto (avatarUrl, vinda do WhatsApp) quando houver,
  * com fallback para as iniciais sobre a cor. Se a imagem falhar ao carregar,
  * volta para as iniciais automaticamente.
  */
@@ -115,6 +125,10 @@ interface InboxViewProps {
   canViewLeads?: boolean;
   canEditLeads?: boolean;
   canMoveLeads?: boolean;
+  /** Pode receber/fazer ligações de voz (calls:use). */
+  canCall?: boolean;
+  /** Liga para o contato da conversa (gerenciador global de ligações). */
+  onStartCall?: (conversationId: string) => void;
   onSelectConversation: (id: string | null) => void;
   onOpenKanban: () => void;
   onRefreshState: () => Promise<void>;
@@ -145,11 +159,16 @@ export function InboxView({
   canViewLeads = true,
   canEditLeads = true,
   canMoveLeads = true,
+  canCall = false,
+  onStartCall,
   onSelectConversation,
   onOpenKanban,
   onRefreshState,
   onNotify,
 }: InboxViewProps) {
+  // Tempo real: conversa assumida/transferida/encerrada (por outra pessoa, IA ou
+  // automação) → recarrega na hora; o polling segue como reserva.
+  useRealtimeRefresh("conversation:updated", onRefreshState);
   const [searchQuery, setSearchQuery] = useState("");
   // Mudança de etapa pelo painel do negócio: mesmas regras do Kanban
   // (confirmação para finalizar, motivo obrigatório na perda).
@@ -192,10 +211,11 @@ export function InboxView({
     continueStageMove(lead, target);
   };
   const [statusFilter, setStatusFilter] = useState<"all" | "new_request" | "open" | "ai" | "resolved">("all");
-  const [channelFilter, setChannelFilter] = useState<"all" | "evolution" | "meta_cloud">("all");
+  const [channelFilter, setChannelFilter] = useState<"all" | "astra" | "meta_cloud">("all");
   const [composerMode, setComposerMode] = useState<"whatsapp" | "internal_note">("whatsapp");
   const [draftText, setDraftText] = useState("");
   const [showActionsMenu, setShowActionsMenu] = useState(false);
+  const [showHeaderMenu, setShowHeaderMenu] = useState(false);
   const [showTransferMenu, setShowTransferMenu] = useState(false);
 
   // Modais reais
@@ -279,7 +299,7 @@ export function InboxView({
 
   const activeCapabilities = activeConv ? getChannelCapabilities(activeConv.provider) : null;
   const metaWindowOpen = activeConv
-    ? activeConv.provider === "evolution" || isMetaWindowOpen(activeConv.metaWindowExpiresAt)
+    ? activeConv.provider === "astra" || isMetaWindowOpen(activeConv.metaWindowExpiresAt)
     : true;
 
   const activeMessages = useMemo(
@@ -320,12 +340,18 @@ export function InboxView({
     return null;
   }, [activeMessages]);
 
+  const findMember = (id: string | null | undefined) => {
+    if (!id) return undefined;
+    if (currentUser.id === id) return currentUser;
+    return members.find((u) => u.id === id);
+  };
+
   const getAssigneeLabel = (conv: Conversation) => {
     if (conv.assigneeKind === "ai") {
       return { label: `IA: ${aiAgent?.name ?? "Agente IA"}`, isAi: true, isUnassigned: false };
     }
     if (conv.assignedToUserId) {
-      const m = members.find((u) => u.id === conv.assignedToUserId);
+      const m = findMember(conv.assignedToUserId);
       return { label: `Atendente: ${m?.name ?? "Equipe"}`, isAi: false, isUnassigned: false };
     }
     return { label: "Aguardando atendimento", isAi: false, isUnassigned: true };
@@ -473,13 +499,13 @@ export function InboxView({
             </button>
             <button
               type="button"
-              onClick={() => setChannelFilter("evolution")}
+              onClick={() => setChannelFilter("astra")}
               className={cn(
                 "flex-1 rounded-full py-1 transition",
-                channelFilter === "evolution" ? "bg-white text-emerald-700 shadow-sm" : "text-slate-600",
+                channelFilter === "astra" ? "bg-white text-emerald-700 shadow-sm" : "text-slate-600",
               )}
             >
-              Evolution
+              QR Code
             </button>
             <button
               type="button"
@@ -628,9 +654,18 @@ export function InboxView({
                       </span>
                     </div>
 
-                    <p className="mt-0.5 line-clamp-2 text-xs leading-relaxed text-slate-600">
-                      {conv.lastMessagePreview}
-                    </p>
+                    {(() => {
+                      const cleanPreview = conv.lastMessagePreview.replace(/^📞\s*/, "");
+                      const isCallPreview =
+                        conv.lastMessagePreview.startsWith("📞") ||
+                        /^Ligaç[aã]o\b/i.test(cleanPreview);
+                      return (
+                        <p className="mt-0.5 flex items-center gap-1.5 text-xs leading-relaxed text-slate-600">
+                          {isCallPreview && <Phone className="h-3 w-3 shrink-0 text-emerald-600" />}
+                          <span className="line-clamp-2">{cleanPreview}</span>
+                        </p>
+                      );
+                    })()}
 
                     <div className="mt-1.5 flex items-center gap-2 text-[11px] text-slate-400">
                       <span>
@@ -659,12 +694,12 @@ export function InboxView({
                       <span
                         className={cn(
                           "inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold",
-                          conv.provider === "evolution" ? "bg-slate-100 text-slate-600" : "bg-blue-50 text-blue-700",
+                          conv.provider === "astra" ? "bg-slate-100 text-slate-600" : "bg-blue-50 text-blue-700",
                         )}
                       >
-                        {conv.provider === "evolution" ? (
+                        {conv.provider === "astra" ? (
                           <>
-                            <QrCode className="h-2.5 w-2.5" /> Evolution
+                            <QrCode className="h-2.5 w-2.5" /> QR Code
                           </>
                         ) : (
                           <>
@@ -687,25 +722,25 @@ export function InboxView({
       {activeConv ? (
         <section className="flex min-h-0 flex-col bg-[#EFEAE2]">
           <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 shadow-sm">
-            <div className="flex items-center gap-3">
+            <div className="flex min-w-0 items-center gap-3">
               <ContactAvatar
                 name={activeConv.contactName}
                 avatarBg={activeConv.avatarBg}
                 avatarUrl={activeConv.avatarUrl}
                 sizeClass="h-10 w-10"
               />
-              <div>
-                <div className="flex items-center gap-2">
-                  <h3 className="text-sm font-bold text-slate-900">{activeConv.contactName}</h3>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="truncate text-sm font-bold text-slate-900">{activeConv.contactName}</h3>
                   <span
                     className={cn(
                       "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold",
-                      activeConv.provider === "evolution"
+                      activeConv.provider === "astra"
                         ? "border-emerald-200 bg-emerald-50 text-emerald-700"
                         : "border-blue-200 bg-blue-50 text-blue-700",
                     )}
                   >
-                    {activeConv.provider === "evolution" ? "Conexão por QR Code" : "Conexão oficial"}
+                    {activeConv.provider === "astra" ? "Conexão por QR Code" : "Conexão oficial"}
                   </span>
                   {activeConv.provider === "meta_cloud" && (
                     <span
@@ -719,16 +754,17 @@ export function InboxView({
                     </span>
                   )}
                 </div>
-                <p className="text-xs text-slate-500">
+                <p className="mt-0.5 truncate text-xs text-slate-500">
                   {activeConv.contactPhone} · {activeChannel?.displayName ?? "Canal WhatsApp"}
                 </p>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex shrink-0 items-center gap-2">
+              {/* Tag de atendente */}
               <span
                 className={cn(
-                  "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold",
+                  "inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold",
                   activeConv.assigneeKind === "ai"
                     ? "bg-violet-100 text-violet-800"
                     : activeConv.assignedToUserId
@@ -743,114 +779,211 @@ export function InboxView({
                 ) : activeConv.assignedToUserId ? (
                   <>
                     <UserCheck className="h-3.5 w-3.5" />
-                    {members.find((m) => m.id === activeConv.assignedToUserId)?.name ?? "Atendente"}
+                    {findMember(activeConv.assignedToUserId)?.name ?? "Atendente"}
                   </>
                 ) : (
                   "Sem atendente"
                 )}
               </span>
 
-              {canClaim && activeConv.assignedToUserId !== currentUser.id && (
+              {/* Botão Ligar */}
+              {canCall && onStartCall && activeCapabilities?.voiceCalls && (
                 <button
                   type="button"
-                  onClick={async () => {
-                    await apiClient.claimConversation(activeConv.id);
-                    await onRefreshState();
-                    onNotify("Conversa assumida!");
-                  }}
-                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700"
+                  onClick={() => onStartCall(activeConv.id)}
+                  disabled={activeChannel?.status !== "connected"}
+                  title={
+                    activeChannel?.status === "connected"
+                      ? "Ligar pelo WhatsApp"
+                      : "A conexão QR Code não está conectada"
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  <UserPlus className="h-3.5 w-3.5" />
-                  Eu cuido
+                  <Phone className="h-3.5 w-3.5" />
+                  Ligar
                 </button>
               )}
 
-              {canTransfer && (
+              {/* Menu de ações (3 pontos) */}
+              {((canClaim && activeConv.assignedToUserId !== currentUser.id) ||
+                canTransfer ||
+                canSend ||
+                canDeleteConversation) && (
                 <div className="relative">
                   <button
                     type="button"
-                    onClick={() => setShowTransferMenu((v) => !v)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    onClick={() => {
+                      setShowHeaderMenu((v) => !v);
+                      setShowTransferMenu(false);
+                    }}
+                    title="Mais ações"
+                    aria-label="Mais ações"
+                    className={cn(
+                      "inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-50 hover:text-slate-900",
+                      showHeaderMenu && "border-slate-300 bg-slate-100 text-slate-900",
+                    )}
                   >
-                    Transferir
+                    <MoreVertical className="h-4 w-4" />
                   </button>
-                  {showTransferMenu && (
-                    <div className="absolute right-0 z-30 mt-1.5 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg">
-                      <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                        Transferir conversa para
-                      </div>
+
+                  {showHeaderMenu && (
+                    <>
                       <button
                         type="button"
-                        onClick={async () => {
-                          await apiClient.transferConversation(activeConv.id, null, "ai");
+                        aria-label="Fechar menu"
+                        onClick={() => {
+                          setShowHeaderMenu(false);
                           setShowTransferMenu(false);
-                          await onRefreshState();
-                          onNotify("Transferida para Agente de IA.");
                         }}
-                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-violet-700 hover:bg-violet-50"
-                      >
-                        <Bot className="h-3.5 w-3.5" />
-                        {aiAgent?.name ?? "Agente de IA"}
-                      </button>
-                      {members.map((m) => (
-                        <button
-                          key={m.id}
-                          type="button"
-                          onClick={async () => {
-                            await apiClient.transferConversation(activeConv.id, m.id, "user");
-                            setShowTransferMenu(false);
-                            await onRefreshState();
-                            onNotify(`Transferida para ${m.name}.`);
-                          }}
-                          className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs text-slate-700 hover:bg-slate-100"
-                        >
-                          <span className="font-medium">{m.name}</span>
-                          <span
-                            className={cn(
-                              "h-2 w-2 rounded-full",
-                              m.presence === "online"
-                                ? "bg-emerald-500"
-                                : m.presence === "busy"
-                                  ? "bg-amber-500"
-                                  : "bg-slate-300",
+                        className="fixed inset-0 z-20 cursor-default"
+                      />
+                      <div className="absolute right-0 z-30 mt-1.5 w-60 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl">
+                        {canClaim && activeConv.assignedToUserId !== currentUser.id && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              setShowHeaderMenu(false);
+                              try {
+                                await apiClient.claimConversation(activeConv.id, activeConv.assignedToUserId ?? null);
+                                onNotify("Conversa assumida!");
+                              } catch (err) {
+                                onNotify(err instanceof Error ? err.message : "Não foi possível assumir a conversa.");
+                              }
+                              await onRefreshState();
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-emerald-700 hover:bg-emerald-50"
+                          >
+                            <UserPlus className="h-3.5 w-3.5" />
+                            Eu cuido (assumir)
+                          </button>
+                        )}
+
+                        {canTransfer && (
+                          <div>
+                            <button
+                              type="button"
+                              onClick={() => setShowTransferMenu((v) => !v)}
+                              className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                            >
+                              <span className="flex items-center gap-2">
+                                <ArrowRightLeft className="h-3.5 w-3.5 text-slate-500" />
+                                Transferir conversa
+                              </span>
+                              <ChevronRight
+                                className={cn(
+                                  "h-3.5 w-3.5 text-slate-400 transition-transform",
+                                  showTransferMenu && "rotate-90",
+                                )}
+                              />
+                            </button>
+                            {showTransferMenu && (
+                              <div className="my-1 ml-2 space-y-0.5 border-l-2 border-slate-100 pl-2">
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    setShowHeaderMenu(false);
+                                    setShowTransferMenu(false);
+                                    try {
+                                      await apiClient.transferConversation(activeConv.id, null, "ai");
+                                      onNotify("Transferida para Agente de IA.");
+                                    } catch (err) {
+                                      onNotify(err instanceof Error ? err.message : "Não foi possível transferir.");
+                                    }
+                                    await onRefreshState();
+                                  }}
+                                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium text-violet-700 hover:bg-violet-50"
+                                >
+                                  <Bot className="h-3.5 w-3.5" />
+                                  {aiAgent?.name ?? "Agente de IA"}
+                                </button>
+                                {members.map((m) => (
+                                  <button
+                                    key={m.id}
+                                    type="button"
+                                    onClick={async () => {
+                                      setShowHeaderMenu(false);
+                                      setShowTransferMenu(false);
+                                      try {
+                                        await apiClient.transferConversation(activeConv.id, m.id, "user");
+                                        onNotify(`Transferida para ${m.name}.`);
+                                      } catch (err) {
+                                        onNotify(err instanceof Error ? err.message : "Não foi possível transferir.");
+                                      }
+                                      await onRefreshState();
+                                    }}
+                                    className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs text-slate-700 hover:bg-slate-100"
+                                  >
+                                    <span className="truncate font-medium">{m.name}</span>
+                                    <span
+                                      className={cn(
+                                        "h-2 w-2 shrink-0 rounded-full",
+                                        m.presence === "online"
+                                          ? "bg-emerald-500"
+                                          : m.presence === "busy"
+                                            ? "bg-amber-500"
+                                            : "bg-slate-300",
+                                      )}
+                                    />
+                                  </button>
+                                ))}
+                              </div>
                             )}
-                          />
-                        </button>
-                      ))}
-                    </div>
+                          </div>
+                        )}
+
+                        {canSend && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              setShowHeaderMenu(false);
+                              try {
+                                await apiClient.patchConversation(activeConv.id, {
+                                  status: activeConv.status === "resolved" ? "open" : "resolved",
+                                });
+                              } catch (err) {
+                                onNotify(err instanceof Error ? err.message : "Não foi possível alterar a conversa.");
+                              }
+                              await onRefreshState();
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                          >
+                            {activeConv.status === "resolved" ? (
+                              <>
+                                <RotateCcw className="h-3.5 w-3.5 text-slate-500" />
+                                Reabrir conversa
+                              </>
+                            ) : (
+                              <>
+                                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                                Resolver conversa
+                              </>
+                            )}
+                          </button>
+                        )}
+
+                        {canDeleteConversation && (
+                          <>
+                            <div className="my-1 border-t border-slate-100" />
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                setShowHeaderMenu(false);
+                                await apiClient.deleteConversation(activeConv.id);
+                                onSelectConversation(null);
+                                await onRefreshState();
+                                onNotify("Conversa excluída.");
+                              }}
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-red-600 hover:bg-red-50"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Excluir conversa
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </>
                   )}
                 </div>
-              )}
-
-              {canSend && (
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await apiClient.patchConversation(activeConv.id, {
-                      status: activeConv.status === "resolved" ? "open" : "resolved",
-                    });
-                    await onRefreshState();
-                  }}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                >
-                  {activeConv.status === "resolved" ? "Reabrir" : "Resolver"}
-                </button>
-              )}
-
-              {canDeleteConversation && (
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await apiClient.deleteConversation(activeConv.id);
-                    onSelectConversation(null);
-                    await onRefreshState();
-                    onNotify("Conversa excluída.");
-                  }}
-                  title="Excluir conversa"
-                  className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
               )}
             </div>
           </header>
@@ -872,6 +1005,29 @@ export function InboxView({
             )}
 
             {activeMessages.map((msg) => {
+              if (msg.messageType === "call") {
+                const call = msg.metadata?.call;
+                const missed = call?.status === "ended" && (call.outcome === "missed" || call.outcome === "rejected");
+                const CallIcon = missed ? PhoneMissed : call?.direction === "outbound" ? PhoneOutgoing : PhoneIncoming;
+                return (
+                  <div key={msg.id} className="flex justify-center">
+                    <span
+                      className={cn(
+                        "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-medium shadow-sm",
+                        missed ? "bg-red-50 text-red-700" : "bg-white/90 text-slate-700",
+                      )}
+                    >
+                      <CallIcon className="h-3.5 w-3.5" />
+                      {msg.body}
+                      {call?.endReason && call.status === "ended" && call.outcome === "failed" && (
+                        <span className="text-slate-400">({call.endReason})</span>
+                      )}
+                      <span className="text-slate-400">· {msg.timestampLabel}</span>
+                    </span>
+                  </div>
+                );
+              }
+
               if (msg.direction === "system") {
                 return (
                   <div key={msg.id} className="flex justify-center">
@@ -1014,7 +1170,9 @@ export function InboxView({
                     {msg.metadata?.aiTrace && (
                       <div className="mt-2 rounded-lg bg-white/75 px-2.5 py-1.5 text-[10px] text-slate-600">
                         <span className="font-semibold text-violet-700">
-                          Base usada: {msg.metadata.aiTrace.ragSourcesUsed.join(", ") || "conhecimento geral"}
+                          {msg.metadata.aiTrace.ragSourcesUsed.length > 0
+                            ? `Consultou: ${msg.metadata.aiTrace.ragSourcesUsed.join(", ")}`
+                            : "Orientações gerais do assistente"}
                         </span>
                         {msg.metadata.aiTrace.mcpToolsCalled.length > 0 && (
                           <span className="ml-2 text-emerald-700">
@@ -1437,7 +1595,7 @@ export function InboxView({
 
           {/* Controle do Agente de IA */}
           <div className="mt-4 rounded-xl border border-violet-200 bg-violet-50/50 p-3.5">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-xs font-bold text-violet-900">
                 <Bot className="h-4 w-4 text-violet-600" />
                 Agente de IA na Conversa
@@ -1446,7 +1604,12 @@ export function InboxView({
                 <button
                   type="button"
                   onClick={async () => {
-                    await apiClient.patchConversation(activeConv.id, { aiPaused: !activeConv.aiPaused });
+                    try {
+                      await apiClient.patchConversation(activeConv.id, { aiPaused: !activeConv.aiPaused });
+                    } catch (err) {
+                      // Ex.: conversa com atendente — a IA só volta transferindo para ela.
+                      onNotify(err instanceof Error ? err.message : "Não foi possível alterar a IA.");
+                    }
                     await onRefreshState();
                   }}
                   className={cn(
@@ -1468,31 +1631,65 @@ export function InboxView({
               )}
             </div>
 
-            <div className="mt-2.5 flex items-center justify-between text-xs">
-              <span className="text-slate-600">Sentimento detectado:</span>
-              <span
-                className={cn(
-                  "font-bold",
-                  activeConv.sentimentScore >= 0.7
-                    ? "text-emerald-700"
-                    : activeConv.sentimentScore >= 0.4
-                      ? "text-amber-700"
-                      : "text-red-600",
-                )}
-              >
-                {Math.round(activeConv.sentimentScore * 100)}% positivo
-              </span>
-            </div>
+            {(() => {
+              const aiRepliesCount = activeMessages.filter((m) => m.senderKind === "ai").length;
+              const handoffLabels: Record<string, string> = {
+                G1_EXPLICIT_HUMAN: "Cliente pediu para falar com um atendente",
+                G2_NEGATIVE_SENTIMENT: "Cliente precisou de atenção especial",
+                G3_LOW_RAG: "Assunto fora da base de conhecimento",
+                G4_STAGE_REQUIRES_HUMAN: "Etapa do funil exige atendente humano",
+                G5_LOW_CONFIDENCE: "Dúvida encaminhada para confirmação",
+                G6_BLOCKED_TOPIC: "Assunto direcionado para a equipe",
+              };
+              const handoffReasonLabel =
+                lastAiTrace?.handoffTriggerCode && handoffLabels[lastAiTrace.handoffTriggerCode]
+                  ? handoffLabels[lastAiTrace.handoffTriggerCode]
+                  : "Transferido para um atendente";
 
-            {lastAiTrace && (
-              <div className="mt-2 rounded-lg bg-white p-2 text-[11px] text-slate-600 shadow-sm">
-                <div className="font-semibold text-slate-800">Última resposta do assistente:</div>
-                <div className="mt-0.5">Base usada: {lastAiTrace.ragSourcesUsed.join(", ") || "conhecimento geral"}</div>
-                {lastAiTrace.handoffTriggered && (
-                  <div className="mt-1 font-semibold text-amber-700">Transferido para atendente</div>
-                )}
-              </div>
-            )}
+              return (
+                <div className="mt-2.5 space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="truncate font-medium text-slate-700">
+                      {aiAgent?.name ?? "Assistente Virtual"}
+                    </span>
+                    <span className="shrink-0 rounded bg-white/80 px-1.5 py-0.5 font-semibold text-violet-700">
+                      {aiRepliesCount} {aiRepliesCount === 1 ? "resposta" : "respostas"}
+                    </span>
+                  </div>
+
+                  {lastAiTrace ? (
+                    <div className="space-y-1.5 rounded-lg bg-white p-2.5 text-[11px] text-slate-600 shadow-sm">
+                      <div className="font-semibold text-slate-800">Última resposta automática</div>
+                      <div>
+                        <span className="text-slate-500">Base consultada: </span>
+                        <span className="font-medium text-slate-800">
+                          {lastAiTrace.ragSourcesUsed.length > 0
+                            ? lastAiTrace.ragSourcesUsed.join(", ")
+                            : "Orientações gerais do assistente"}
+                        </span>
+                      </div>
+                      {lastAiTrace.mcpToolsCalled.length > 0 && (
+                        <div className="text-emerald-700">
+                          <span className="font-semibold">Ações feitas: </span>
+                          {lastAiTrace.mcpToolsCalled.map((t) => t.summary).join("; ")}
+                        </div>
+                      )}
+                      {lastAiTrace.handoffTriggered && (
+                        <div className="rounded bg-amber-50 px-2 py-1 font-semibold text-amber-800">
+                          Encaminhado: {handoffReasonLabel}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="rounded-lg bg-white/80 px-2.5 py-2 text-[11px] text-slate-500">
+                      {activeConv.aiPaused
+                        ? "Assistente pausado nesta conversa — atendimento manual."
+                        : "Aguardando a próxima mensagem do cliente para responder."}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           {/* Etiquetas */}
@@ -1645,7 +1842,7 @@ export function InboxView({
                   >
                     {channels.map((ch) => (
                       <option key={ch.id} value={ch.id}>
-                        {ch.displayName} ({ch.provider === "evolution" ? "Evolution" : "Meta"})
+                        {ch.displayName} ({ch.provider === "astra" ? "QR Code" : "Meta"})
                       </option>
                     ))}
                   </select>

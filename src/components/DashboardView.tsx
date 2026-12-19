@@ -225,15 +225,15 @@ export function DashboardView({
     1,
     stageBreakdown.reduce((acc, st) => acc + st.leadsCount, 0),
   );
-  const totalChannelMsgs = Math.max(1, channelBreakdown.evolutionMessages + channelBreakdown.metaCloudMessages);
-  const evolutionShare = channelBreakdown.evolutionMessages / totalChannelMsgs;
+  const totalChannelMsgs = Math.max(1, channelBreakdown.qrMessages + channelBreakdown.metaCloudMessages);
+  const qrShare = channelBreakdown.qrMessages / totalChannelMsgs;
   const metaShare = channelBreakdown.metaCloudMessages / totalChannelMsgs;
   const arcLen = 150.8;
-  const evolutionArc = Math.round(arcLen * evolutionShare * 10) / 10;
-  const metaArc = Math.round(arcLen * (evolutionShare + metaShare) * 10) / 10;
+  const qrArc = Math.round(arcLen * qrShare * 10) / 10;
+  const metaArc = Math.round(arcLen * (qrShare + metaShare) * 10) / 10;
   const antiBanPct =
-    channelBreakdown.evolutionDailyCap > 0
-      ? Math.min(100, Math.round((channelBreakdown.evolutionDailySent / channelBreakdown.evolutionDailyCap) * 100))
+    channelBreakdown.qrDailyCap > 0
+      ? Math.min(100, Math.round((channelBreakdown.qrDailySent / channelBreakdown.qrDailyCap) * 100))
       : 0;
 
   return (
@@ -635,7 +635,7 @@ export function DashboardView({
                       stroke="#16A34A"
                       strokeWidth="12"
                       strokeLinecap="round"
-                      strokeDasharray={`${evolutionArc} ${arcLen}`}
+                      strokeDasharray={`${qrArc} ${arcLen}`}
                     />
                   </>
                 )}
@@ -653,7 +653,7 @@ export function DashboardView({
                 <span className="inline-flex items-center gap-2 font-medium text-slate-600">
                   <span className="h-2.5 w-2.5 rounded-full bg-[#16A34A]" /> Conexão por QR Code
                 </span>
-                <span className="font-bold text-slate-900">{channelBreakdown.evolutionMessages}</span>
+                <span className="font-bold text-slate-900">{channelBreakdown.qrMessages}</span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="inline-flex items-center gap-2 font-medium text-slate-600">
@@ -671,7 +671,7 @@ export function DashboardView({
                 <div className="flex justify-between text-[10px] font-semibold text-slate-500">
                   <span>Limite de envios hoje</span>
                   <span>
-                    {channelBreakdown.evolutionDailySent} / {channelBreakdown.evolutionDailyCap}
+                    {channelBreakdown.qrDailySent} / {channelBreakdown.qrDailyCap}
                   </span>
                 </div>
                 <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
@@ -883,9 +883,9 @@ export function DashboardView({
                             <span className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-700">
                               <ShieldCheck className="h-3 w-3" /> Meta Oficial
                             </span>
-                          ) : deal.provider === "evolution" ? (
+                          ) : deal.provider === "astra" ? (
                             <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-[#15803D]">
-                              <QrCode className="h-3 w-3" /> Evolution
+                              <QrCode className="h-3 w-3" /> QR Code
                             </span>
                           ) : (
                             <span className="text-[11px] text-slate-400">—</span>

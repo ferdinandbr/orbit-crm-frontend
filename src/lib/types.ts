@@ -1,15 +1,14 @@
 export type UserRole = "developer" | "admin" | "manager" | "agent" | "viewer";
 export type PresenceStatus = "online" | "busy" | "offline";
 export type RoutingMode = "round_robin" | "manual_queue" | "ai_first";
-export type ChannelProvider = "evolution" | "meta_cloud";
+export type ChannelProvider = "astra" | "meta_cloud";
 export type ChannelStatus = "connected" | "scan_qr" | "disconnected" | "error";
-export type EvolutionSecretTtl = "1w" | "1m" | "1y" | "never";
 export type TemplateStatus = "APPROVED" | "PENDING" | "REJECTED";
 export type TemplateCategory = "UTILITY" | "MARKETING" | "AUTHENTICATION";
 export type ConversationStatus = "new_request" | "open" | "resolved";
 export type AssigneeKind = "user" | "ai" | null;
 export type MessageDirection = "inbound" | "outbound" | "internal_note" | "system";
-export type MessageType = "text" | "template" | "interactive" | "invoice" | "location" | "audio";
+export type MessageType = "text" | "template" | "interactive" | "invoice" | "location" | "audio" | "call";
 export type DeliveryStatus = "sent" | "delivered" | "read" | "failed";
 export type AssignmentReason = "claim" | "transfer" | "release" | "routing" | "handoff";
 
@@ -60,7 +59,7 @@ export interface RoleDef {
   membersCount: number;
 }
 
-export interface EvolutionAntiBanConfig {
+export interface WhatsAppAntiBanConfig {
   throttleMinMs: number;
   throttleMaxMs: number;
   dailyCap: number;
@@ -68,7 +67,7 @@ export interface EvolutionAntiBanConfig {
   warmupEnabled: boolean;
   businessHoursOnly: boolean;
   stopOptOutEnabled: boolean;
-  /** Envio "humanizado" na Evolution: visto -> digitando (proporcional) -> enviar. */
+  /** Envio "humanizado" (QR Code): visto -> digitando (proporcional) -> enviar. */
   humanizeSend?: boolean;
   /** Marca a última mensagem recebida como lida (visto) antes de responder. */
   markSeen?: boolean;
@@ -88,13 +87,9 @@ export interface ChannelSession {
   status: ChannelStatus;
   webhookPathToken: string;
   aiEnabledByDefault: boolean;
-  evolutionBaseUrl?: string;
-  evolutionInstanceName?: string;
-  evolutionApiKey?: string;
-  evolutionWebhookSecret?: string;
-  evolutionWebhookSecretSet?: boolean;
-  evolutionWebhookSecretExpiresAt?: string | null;
-  antiBan?: EvolutionAntiBanConfig;
+  /** Canal QR Code: já existe sessão criada no servidor de WhatsApp. */
+  qrSessionCreated?: boolean;
+  antiBan?: WhatsAppAntiBanConfig;
   metaWabaId?: string;
   metaPhoneNumberId?: string;
   metaAccessToken?: string;
@@ -156,6 +151,8 @@ export interface ChannelCapabilities {
   groups: "full" | "limited";
   costPerMessage: boolean;
   canEditSentMessage: boolean;
+  /** Ligações de voz do WhatsApp pelo navegador. */
+  voiceCalls: boolean;
 }
 
 export interface Conversation {
@@ -253,7 +250,75 @@ export interface Message {
     interaction?: MessageInteraction;
     /** Outbound: botões/lista de uma mensagem interativa. */
     interactive?: InteractivePayload;
+    /** Mensagem enviada pelo próprio número fora do CRM (celular/WhatsApp Web). */
+    sentFromPhone?: boolean;
+    /** Registro de ligação de voz (messageType "call"). */
+    call?: CallRecordMeta;
   };
+}
+
+/** Registro de uma ligação de voz (messages.metadata.call). */
+export interface CallRecordMeta {
+  callId: string;
+  channelId: string;
+  direction: "inbound" | "outbound";
+  status: "ringing" | "calling" | "answered" | "connected" | "ended";
+  outcome?: "answered" | "missed" | "rejected" | "completed" | "not_answered" | "failed";
+  ownerUserId?: string | null;
+  ownerName?: string | null;
+  rejectedByUserId?: string | null;
+  rejectedByName?: string | null;
+  peerPhone: string;
+  peerName?: string | null;
+  video?: boolean;
+  offeredAt: string;
+  connectedAt?: string | null;
+  endedAt?: string | null;
+  durationSeconds?: number | null;
+  endReason?: string | null;
+}
+
+/** Ligação como chega pelo socket / rotas de ligação (campos em whitelist). */
+export interface CallEventPayload {
+  callId: string;
+  channelId: string;
+  conversationId: string;
+  direction: "inbound" | "outbound";
+  status: CallRecordMeta["status"];
+  outcome: CallRecordMeta["outcome"] | null;
+  contactName: string;
+  phone: string;
+  avatarUrl: string | null;
+  video: boolean;
+  ownerUserId: string | null;
+  ownerName: string | null;
+  offeredAt: string;
+  connectedAt: string | null;
+  durationSeconds: number | null;
+  endReason: string | null;
+}
+
+/** Resultado da busca de contatos do discador. */
+export interface DialContact {
+  contactId: string;
+  name: string;
+  phone: string;
+  avatarUrl: string | null;
+  /** Quem atende a conversa do contato: eu, outro atendente, a IA ou ninguém. */
+  attendedBy: "me" | "other" | "ai" | null;
+  attendedByName: string | null;
+}
+
+/** Estado do pareamento do canal QR Code (GET /channels/:id/qr e POST /connect). */
+export interface ChannelPairingView {
+  status: ChannelStatus;
+  state: string | null;
+  /** Conteúdo do QR (texto) — renderizado no navegador. */
+  qr: string | null;
+  /** Código de pareamento (8 caracteres) quando conectado por número. */
+  code: string | null;
+  phoneNumber: string;
+  warnings: Array<{ code: string; level: string; title: string; detail: string }>;
 }
 
 export interface AssignmentEvent {
@@ -315,6 +380,8 @@ export interface Lead {
   valueCents: number;
   ownerUserId: string | null;
   ownerKind: AssigneeKind;
+  /** Dono definido à mão no Kanban: o card não segue o responsável da conversa. */
+  ownerSetManually?: boolean;
   tags: string[];
   lostReason?: string;
   /** ISO — quando entrou na etapa de finalização. */
@@ -404,7 +471,7 @@ export interface BroadcastCampaign {
   templateVariables: string[];
   recipients: BroadcastRecipientItem[];
   stats: BroadcastStats;
-  antiBanSnapshot?: EvolutionAntiBanConfig;
+  antiBanSnapshot?: WhatsAppAntiBanConfig;
   createdAtLabel: string;
 }
 
@@ -689,11 +756,11 @@ export interface DashboardSummary {
   }>;
   channelBreakdown: {
     totalMessages: number;
-    evolutionMessages: number;
+    qrMessages: number;
     metaCloudMessages: number;
     aiMessages: number;
-    evolutionDailySent: number;
-    evolutionDailyCap: number;
+    qrDailySent: number;
+    qrDailyCap: number;
   };
   stageBreakdown: Array<{
     id: string;

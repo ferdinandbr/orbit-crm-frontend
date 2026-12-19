@@ -17,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { apiClient, type StageInput } from "@/lib/api-client";
+import { useRealtimeRefresh } from "@/lib/realtime-socket";
 import type { AiAgentConfig, Lead, Organization, Pipeline, Stage, TeamMember } from "@/lib/types";
 import { cn, formatCurrencyBRL } from "@/lib/utils";
 import {
@@ -37,6 +38,8 @@ interface KanbanViewProps {
   currentUser: TeamMember;
   canCreateLeads?: boolean;
   canMoveLeads?: boolean;
+  /** Pode trocar o dono do card (leads:edit). */
+  canEditLeads?: boolean;
   canDeleteLeads?: boolean;
   canManagePipelines?: boolean;
   /** Pode retirar cards da etapa de finalização (registrado na auditoria). */
@@ -59,6 +62,7 @@ export function KanbanView({
   currentUser,
   canCreateLeads = true,
   canMoveLeads = true,
+  canEditLeads = false,
   canDeleteLeads = true,
   canManagePipelines = true,
   canUnfinalizeLeads = false,
@@ -71,6 +75,9 @@ export function KanbanView({
   const [selectedPipelineId, setSelectedPipelineId] = useState<string>(
     pipelines.find((p) => p.isDefault)?.id ?? pipelines[0]?.id ?? "",
   );
+  // Tempo real: conversa assumida/transferida/encerrada (por outra pessoa, IA ou
+  // automação) → recarrega na hora; o polling segue como reserva.
+  useRealtimeRefresh("conversation:updated", onRefreshState);
   const [search, setSearch] = useState("");
   const [ownerFilter, setOwnerFilter] = useState<string>("all");
   const [draggingLeadId, setDraggingLeadId] = useState<string | null>(null);
@@ -97,6 +104,28 @@ export function KanbanView({
     step: "finalize" | "unfinalize" | "reason";
   } | null>(null);
   const [moving, setMoving] = useState(false);
+
+  /**
+   * Dono do card: "follow" volta a seguir o responsável da conversa; qualquer
+   * outra escolha fixa o dono à mão (o card para de acompanhar a conversa).
+   */
+  const handleOwnerChange = async (lead: Lead, value: string) => {
+    try {
+      if (value === "follow") {
+        await apiClient.setLeadOwner(lead.id, { mode: "follow" });
+      } else if (value === "ai") {
+        await apiClient.setLeadOwner(lead.id, { mode: "manual", ownerKind: "ai", ownerUserId: null });
+      } else if (value === "none") {
+        await apiClient.setLeadOwner(lead.id, { mode: "manual", ownerKind: null, ownerUserId: null });
+      } else {
+        await apiClient.setLeadOwner(lead.id, { mode: "manual", ownerKind: "user", ownerUserId: value });
+      }
+      await onRefreshState();
+      onNotify(value === "follow" ? "O dono do negócio volta a seguir a conversa." : "Dono do negócio definido.");
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "Erro ao trocar o dono do negócio.");
+    }
+  };
 
   const activePipeline = useMemo(
     () => pipelines.find((p) => p.id === selectedPipelineId) ?? pipelines[0],
@@ -503,7 +532,10 @@ export function KanbanView({
 
               <div className="thin-scrollbar flex-1 space-y-2.5 overflow-y-auto p-3">
                 {colLeads.map((lead) => {
-                  const ownerMember = members.find((m) => m.id === lead.ownerUserId);
+                  const ownerMember =
+                    lead.ownerUserId && currentUser.id === lead.ownerUserId
+                      ? currentUser
+                      : members.find((m) => m.id === lead.ownerUserId);
                   const doneTasks = lead.tasks.filter((t) => t.done).length;
                   // Card finalizado só se move por quem pode retirá-lo da finalização.
                   const canMoveThis = canMoveLeads && (!stage.isFinal || canUnfinalizeLeads);
@@ -580,19 +612,29 @@ export function KanbanView({
                       )}
 
                       <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-2.5">
-                        {lead.ownerKind === "ai" ? (
-                          <span className="inline-flex items-center gap-1 rounded-md bg-violet-100 px-2 py-0.5 text-[11px] font-semibold text-violet-800">
-                            <Bot className="h-3 w-3" /> IA
-                          </span>
-                        ) : ownerMember ? (
-                          <span className="inline-flex items-center gap-1 rounded-md bg-[#DCFCE7] px-2 py-0.5 text-[11px] font-semibold text-[#15803D]">
-                            <UserCheck className="h-3 w-3" /> {ownerMember.name.split(" ")[0]}
-                          </span>
-                        ) : (
-                          <span className="rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
-                            Sem dono
-                          </span>
-                        )}
+                        <div className="flex items-center gap-1">
+                          {lead.ownerKind === "ai" ? (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-violet-100 px-2 py-0.5 text-[11px] font-semibold text-violet-800">
+                              <Bot className="h-3 w-3" /> IA
+                            </span>
+                          ) : ownerMember ? (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-[#DCFCE7] px-2 py-0.5 text-[11px] font-semibold text-[#15803D]">
+                              <UserCheck className="h-3 w-3" /> {ownerMember.name.split(" ")[0]}
+                            </span>
+                          ) : (
+                            <span className="rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                              Sem dono
+                            </span>
+                          )}
+                          {lead.ownerSetManually && (
+                            <span
+                              className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-slate-400"
+                              title="Dono definido manualmente: o card não acompanha o responsável da conversa"
+                            >
+                              <Pencil className="h-2.5 w-2.5" /> manual
+                            </span>
+                          )}
+                        </div>
 
                         <div className="flex items-center gap-1.5">
                           {lead.tasks.length > 0 && (
@@ -614,6 +656,34 @@ export function KanbanView({
                           )}
                         </div>
                       </div>
+
+                      {canEditLeads && !stage.isFinal && (
+                        <select
+                          value={
+                            !lead.ownerSetManually
+                              ? "follow"
+                              : lead.ownerKind === "ai"
+                                ? "ai"
+                                : lead.ownerKind === "user" && lead.ownerUserId
+                                  ? lead.ownerUserId
+                                  : "none"
+                          }
+                          onChange={(e) => void handleOwnerChange(lead, e.target.value)}
+                          className="mt-2 w-full rounded-lg border border-slate-100 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-600 focus:outline-none"
+                          title="Dono do negócio"
+                        >
+                          <option value="follow">Dono: seguir a conversa</option>
+                          <option value="ai">Dono: IA (manual)</option>
+                          <option value="none">Dono: sem dono (manual)</option>
+                          {members
+                            .filter((m) => m.isActive || m.id === lead.ownerUserId)
+                            .map((m) => (
+                              <option key={m.id} value={m.id}>
+                                Dono: {m.name} (manual)
+                              </option>
+                            ))}
+                        </select>
+                      )}
 
                       {canMoveThis && (
                         <select

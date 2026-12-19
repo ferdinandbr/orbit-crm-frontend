@@ -1,11 +1,12 @@
 # Deploy individual no Dokploy (serviço Compose).
-# NEXT_PUBLIC_API_URL é build-time: defina como build arg no Dokploy.
+# NEXT_PUBLIC_API_URL e NEXT_PUBLIC_SOCKET_URL são build-time: defina como build args no Dokploy.
 services:
   frontend:
     build:
       context: .
       args:
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:4000/api/v1}
+        NEXT_PUBLIC_SOCKET_URL: ${NEXT_PUBLIC_SOCKET_URL:-}
     image: orbit-crm-frontend
     container_name: orbit-crm-frontend
     restart: unless-stopped

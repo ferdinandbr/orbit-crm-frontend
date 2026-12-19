@@ -1424,7 +1424,7 @@ function StepConfigPanel({
                 <option value="">Canal da conversa do contato (padrão)</option>
                 {channels.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.displayName} {c.provider === "meta_cloud" ? "(Meta oficial)" : "(Evolution)"}
+                    {c.displayName} {c.provider === "meta_cloud" ? "(Meta oficial)" : "(QR Code)"}
                   </option>
                 ))}
               </select>
@@ -1585,7 +1585,7 @@ function StepConfigPanel({
       })()}
 
       {step.type === "send_buttons" && (() => {
-        const metaChannels = channels.filter((c) => c.provider === "meta_cloud");
+        const buttonChannels = channels.filter((c) => c.provider === "meta_cloud" || c.provider === "astra");
         const options = asArray<ButtonOption>(step.config.options);
         const isList = step.config.mode === "list";
         const maxOptions = isList ? 10 : 3;
@@ -1596,30 +1596,32 @@ function StepConfigPanel({
           <div className="space-y-3">
             <div className="rounded-lg bg-emerald-50 border border-emerald-200 p-3">
               <p className="text-xs text-emerald-800">
-                Mensagem interativa do WhatsApp (canal Meta). Cada botão vira uma saída no fluxo. Só pode ser enviada com a{" "}
-                <strong>janela de 24h aberta</strong> — use depois de uma resposta do contato ou de um template; fora da janela
+                Mensagem interativa do WhatsApp (canal Meta ou QR Code). Cada botão vira uma saída no fluxo. No canal Meta só
+                pode ser enviada com a <strong>janela de 24h aberta</strong> — use depois de uma resposta do contato ou de um template; fora da janela
                 segue por <strong className="text-red-600">Falhou</strong>.
               </p>
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1">Canal (Meta)</label>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Canal</label>
               <select
                 value={String(step.config.channelId ?? "")}
                 onChange={(e) => updateConfig("channelId", e.target.value || undefined)}
                 className="w-full rounded-lg border px-3 py-2 text-sm"
               >
                 <option value="">Canal da conversa do contato (padrão)</option>
-                {metaChannels.map((c) => (
-                  <option key={c.id} value={c.id}>{c.displayName}</option>
+                {buttonChannels.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.displayName} {c.provider === "meta_cloud" ? "(Meta oficial)" : "(QR Code)"}
+                  </option>
                 ))}
               </select>
-              {metaChannels.length === 0 ? (
-                <p className="text-[11px] text-amber-600 mt-1">Nenhum canal Meta oficial conectado.</p>
+              {buttonChannels.length === 0 ? (
+                <p className="text-[11px] text-amber-600 mt-1">Nenhum canal Meta oficial ou QR Code conectado.</p>
               ) : (
                 !step.config.channelId && (
                   <p className="text-[11px] text-slate-500 mt-1">
-                    Se a conversa do contato não for em canal Meta, segue por <strong className="text-red-600">Falhou</strong>.
+                    Se a conversa do contato for em outro tipo de canal, segue por <strong className="text-red-600">Falhou</strong>.
                   </p>
                 )
               )}
@@ -2964,9 +2966,9 @@ function AutomationEditorInner({
           onNotify("Adicione etapas ao fluxo antes de ativar.");
           return;
         }
-        const incomplete = nodes.filter(
-          (n) => ((n.data as { missingFields?: string[] }).missingFields?.length ?? 0) > 0,
-        );
+        // Valida pela configuração atual (stepsRef), não pelo data dos nós: o
+        // missingFields guardado no nó é o do momento em que ele foi criado/carregado.
+        const incomplete = stepsRef.current.filter((s) => getStepMissingFields(s.type, s.config).length > 0);
         if (incomplete.length > 0) {
           onNotify(`Complete as ${incomplete.length} etapa(s) destacadas antes de ativar.`);
           return;

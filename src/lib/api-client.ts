@@ -1,4 +1,5 @@
 import type {
+  DialContact,
   AgentTurnResult,
   AudioTurnResult,
   AiAgentConfig,
@@ -7,8 +8,9 @@ import type {
   ChannelSession,
   ConversationStatus,
   DashboardSummary,
-  EvolutionAntiBanConfig,
-  EvolutionSecretTtl,
+  WhatsAppAntiBanConfig,
+  CallEventPayload,
+  ChannelPairingView,
   Automation,
   AutomationAudience,
   AutomationStatus,
@@ -69,6 +71,28 @@ export class UnauthorizedError extends Error {
   }
 }
 
+/** Erro HTTP da API com o status (ex.: 503 de redistribuição incompleta). */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * Resultado de desativar/excluir um membro: redistribuição concluída (200),
+ * parada porque o membro voltou a ficar ativo no meio (200, "stopped") ou ainda
+ * em andamento em segundo plano (202).
+ */
+export interface MemberRedistributionResult {
+  redistribution?:
+    | { status: "done" }
+    | { status: "stopped" }
+    | { status: "in_progress"; pendingConversations: number };
+}
+
 export function getStoredToken(): string | null {
   if (typeof window === "undefined") return null;
   return window.localStorage.getItem(TOKEN_STORAGE_KEY);
@@ -106,7 +130,7 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
     throw new UnauthorizedError(json.error ?? "Sessão expirada.");
   }
   if (!res.ok || !json.ok) {
-    throw new Error(json.error ?? `HTTP ${res.status}`);
+    throw new ApiError(json.error ?? `HTTP ${res.status}`, res.status);
   }
   return json.data as T;
 }
@@ -215,10 +239,14 @@ export const apiClient = {
     });
   },
 
-  claimConversation(conversationId: string): Promise<void> {
+  /**
+   * Assume a conversa. `expectedAssignedToUserId`: o responsável que a tela
+   * mostrava — se outra pessoa assumiu nesse meio tempo, o servidor recusa (409).
+   */
+  claimConversation(conversationId: string, expectedAssignedToUserId?: string | null): Promise<void> {
     return apiRequest(`/conversations/${conversationId}/claim`, {
       method: "POST",
-      body: JSON.stringify({}),
+      body: JSON.stringify(expectedAssignedToUserId !== undefined ? { expectedAssignedToUserId } : {}),
     });
   },
 
@@ -330,6 +358,19 @@ export const apiClient = {
     });
   },
 
+  /** Dono do card: "manual" (deixa de seguir a conversa) ou "follow" (volta a seguir). */
+  setLeadOwner(
+    leadId: string,
+    input:
+      | { mode: "manual"; ownerKind: "user" | "ai" | null; ownerUserId: string | null }
+      | { mode: "follow" },
+  ): Promise<void> {
+    return apiRequest(`/leads/${leadId}/owner`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    });
+  },
+
   deleteLead(leadId: string): Promise<void> {
     return apiRequest(`/leads/${leadId}`, { method: "DELETE" });
   },
@@ -421,15 +462,15 @@ export const apiClient = {
       password?: string;
       avatarUrl?: string | null;
     },
-  ): Promise<void> {
-    return apiRequest(`/team/${memberId}`, {
+  ): Promise<MemberRedistributionResult | undefined> {
+    return apiRequest<MemberRedistributionResult | undefined>(`/team/${memberId}`, {
       method: "PATCH",
       body: JSON.stringify(patch),
     });
   },
 
-  deleteTeamMember(memberId: string): Promise<void> {
-    return apiRequest(`/team/${memberId}`, { method: "DELETE" });
+  deleteTeamMember(memberId: string): Promise<MemberRedistributionResult | undefined> {
+    return apiRequest<MemberRedistributionResult | undefined>(`/team/${memberId}`, { method: "DELETE" });
   },
 
   createRole(payload: {
@@ -481,24 +522,85 @@ export const apiClient = {
     });
   },
 
-  getEvolutionQr(channelId: string): Promise<{ status: string; qrImageBase64: string | null }> {
-    return apiRequest<{ status: string; qrImageBase64: string | null }>(`/channels/${channelId}/qr`);
+  /** Conexão QR Code: inicia o pareamento (QR pelo socket ou código pelo número). */
+  connectQrChannel(
+    channelId: string,
+    payload: { mode: "qr" | "code"; phone?: string },
+  ): Promise<ChannelPairingView> {
+    return apiRequest<ChannelPairingView>(`/channels/${channelId}/connect`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
   },
 
-  regenerateEvolutionWebhookSecret(
-    channelId: string,
-    ttl: EvolutionSecretTtl,
-  ): Promise<{ secret: string; expiresAt: string | null }> {
-    return apiRequest<{ secret: string; expiresAt: string | null }>(
-      `/channels/${channelId}/evolution/webhook-secret`,
-      { method: "POST", body: JSON.stringify({ ttl }) },
-    );
+  /** Conexão QR Code: último QR/código e estado atual (fallback do socket). */
+  getQrPairing(channelId: string): Promise<ChannelPairingView> {
+    return apiRequest<ChannelPairingView>(`/channels/${channelId}/qr`);
+  },
+
+  /** Ressincroniza o secret do webhook da sessão Astra (Astra + banco). */
+  resyncChannelWebhook(channelId: string): Promise<{ synced: boolean }> {
+    return apiRequest<{ synced: boolean }>(`/channels/${channelId}/webhook/resync`, { method: "POST" });
+  },
+
+  // ─── Ligações de voz (QR Code) ───
+  startCall(conversationId: string): Promise<CallEventPayload> {
+    return apiRequest<CallEventPayload>(`/conversations/${conversationId}/call`, { method: "POST" });
+  },
+
+  /** Discador: busca contatos por nome ou telefone. */
+  searchDialContacts(q: string): Promise<DialContact[]> {
+    return apiRequest<DialContact[]>(`/calls/contacts?q=${encodeURIComponent(q)}`);
+  },
+
+  /** Discador: liga para um número digitado (acha/cria contato e conversa). */
+  dialCall(phone: string, channelId?: string): Promise<CallEventPayload> {
+    return apiRequest<CallEventPayload>("/calls/dial", {
+      method: "POST",
+      body: JSON.stringify(channelId ? { phone, channelId } : { phone }),
+    });
+  },
+
+  getActiveCalls(): Promise<CallEventPayload[]> {
+    return apiRequest<CallEventPayload[]>("/calls/active");
+  },
+
+  acceptCall(callId: string): Promise<CallEventPayload> {
+    return apiRequest<CallEventPayload>(`/calls/${encodeURIComponent(callId)}/accept`, { method: "POST" });
+  },
+
+  rejectCall(callId: string): Promise<void> {
+    return apiRequest(`/calls/${encodeURIComponent(callId)}/reject`, { method: "POST" });
+  },
+
+  muteCall(callId: string, muted: boolean): Promise<void> {
+    return apiRequest(`/calls/${encodeURIComponent(callId)}/mute`, {
+      method: "POST",
+      body: JSON.stringify({ muted }),
+    });
+  },
+
+  /** Troca de SDP (offer do navegador → answer do servidor), via backend. */
+  negotiateCallAudio(callId: string, sdpOffer: string): Promise<{ sdpAnswer: string }> {
+    return apiRequest<{ sdpAnswer: string }>(`/calls/${encodeURIComponent(callId)}/webrtc`, {
+      method: "POST",
+      body: JSON.stringify({ sdpOffer }),
+    });
+  },
+
+  /** URL do proxy WebSocket (PCM16 16kHz) no backend para fallback quando WebRTC/UDP falha. */
+  getCallAudioWsUrl(callId: string): string {
+    const wsBase = API_BASE_URL.replace(/^https:\/\//i, "wss://").replace(/^http:\/\//i, "ws://");
+    const token = getStoredToken() ?? "";
+    return `${wsBase}/calls/${encodeURIComponent(callId)}/ws?token=${encodeURIComponent(token)}`;
+  },
+
+  hangupCall(callId: string): Promise<void> {
+    return apiRequest(`/calls/${encodeURIComponent(callId)}`, { method: "DELETE" });
   },
 
   async testChannelConnection(
-    payload:
-      | { provider: "evolution"; baseUrl: string; instanceName: string; apiKey?: string }
-      | { provider: "meta_cloud"; phoneNumberId: string; wabaId: string; accessToken: string },
+    payload: { provider: "meta_cloud"; phoneNumberId: string; wabaId: string; accessToken: string },
   ): Promise<{
     ok: boolean;
     mode?: string;

@@ -1,9 +1,12 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import QRCode from "qrcode";
 import {
+  AlertTriangle,
   CheckCircle2,
   Copy,
+  KeyRound,
   LogOut,
   Plus,
   QrCode,
@@ -13,9 +16,10 @@ import {
   Wifi,
 } from "lucide-react";
 import { API_BASE_URL, apiClient } from "@/lib/api-client";
+import { isRealtimeConnected, useRealtimeEvent } from "@/lib/realtime-socket";
 import type {
+  ChannelPairingView,
   ChannelSession,
-  EvolutionSecretTtl,
   MetaTemplate,
   Organization,
   TemplateCategory,
@@ -29,11 +33,11 @@ interface SettingsViewProps {
   metaTemplates: MetaTemplate[];
   onRefreshState: () => Promise<void>;
   onNotify: (msg: string) => void;
-  /** Pode criar/alterar a config da Evolution API (URL, instância, chaves). */
-  canEditEvolutionConfig: boolean;
-  /** Pode operar canais: travas anti-bloqueio, leitura de QR, etc. */
+  /** Pode criar a conexão WhatsApp (QR Code) — channels:qr:create. */
+  canCreateQrChannel: boolean;
+  /** Pode operar canais: conectar (QR Code), travas anti-bloqueio, etc. */
   canEditChannels: boolean;
-  /** Pode desconectar / sair da instância (logout). Restrito a admins e devs. */
+  /** Pode desconectar / sair (logout do WhatsApp). Restrito a admins e devs. */
   canDisconnectChannel?: boolean;
   canCreateMetaChannel?: boolean;
   canDeleteChannel?: boolean;
@@ -45,13 +49,15 @@ interface SettingsViewProps {
   canDeleteTemplate?: boolean;
 }
 
+const PAIRING_TIMEOUT_MS = 3 * 60_000;
+
 export function SettingsView({
   organization,
   channels,
   metaTemplates,
   onRefreshState,
   onNotify,
-  canEditEvolutionConfig,
+  canCreateQrChannel,
   canEditChannels,
   canDisconnectChannel = false,
   canCreateMetaChannel = true,
@@ -63,29 +69,20 @@ export function SettingsView({
   canEditTemplate = true,
   canDeleteTemplate = true,
 }: SettingsViewProps) {
-  const [activeTab, setActiveTab] = useState<"evolution" | "meta">("evolution");
+  const [activeTab, setActiveTab] = useState<"qr" | "meta">("qr");
 
-  const evolutionChannels = channels.filter((c) => c.provider === "evolution");
+  const qrChannels = channels.filter((c) => c.provider === "astra");
   const metaChannels = channels.filter((c) => c.provider === "meta_cloud");
 
-  const [selectedEvolutionId, setSelectedEvolutionId] = useState(evolutionChannels[0]?.id ?? "");
+  const [selectedQrId, setSelectedQrId] = useState(qrChannels[0]?.id ?? "");
   const [selectedMetaId, setSelectedMetaId] = useState(metaChannels[0]?.id ?? "");
 
-  const evolutionChannel =
-    evolutionChannels.find((c) => c.id === selectedEvolutionId) ?? evolutionChannels[0];
+  const qrChannel = qrChannels.find((c) => c.id === selectedQrId) ?? qrChannels[0];
   const metaChannel = metaChannels.find((c) => c.id === selectedMetaId) ?? metaChannels[0];
 
-  // Evolution API form
-  const [evolutionBaseUrl, setEvolutionBaseUrl] = useState(evolutionChannel?.evolutionBaseUrl ?? "");
-  const [evolutionInstanceName, setEvolutionInstanceName] = useState(
-    evolutionChannel?.evolutionInstanceName ?? "",
-  );
-  const [evolutionApiKey, setEvolutionApiKey] = useState(evolutionChannel?.evolutionApiKey ?? "");
-  const [evolutionWebhookSecret, setEvolutionWebhookSecret] = useState(
-    evolutionChannel?.evolutionWebhookSecret ?? "",
-  );
+  // ─── Conexão WhatsApp (QR Code) ───
   const [antiBan, setAntiBan] = useState(
-    evolutionChannel?.antiBan ?? {
+    qrChannel?.antiBan ?? {
       throttleMinMs: 1800,
       throttleMaxMs: 4200,
       dailyCap: 250,
@@ -95,54 +92,209 @@ export function SettingsView({
       stopOptOutEnabled: true,
     },
   );
-  const [secretTtl, setSecretTtl] = useState<EvolutionSecretTtl>("never");
-  const [generatingSecret, setGeneratingSecret] = useState(false);
-  const [lastGeneratedSecret, setLastGeneratedSecret] = useState<string | null>(null);
-  const [evolutionQrImg, setEvolutionQrImg] = useState<string | null>(null);
-  const [evolutionQrError, setEvolutionQrError] = useState<string | null>(null);
-  const [loadingQr, setLoadingQr] = useState(false);
+  const [pairMode, setPairMode] = useState<"qr" | "code">("qr");
+  const [pairPhone, setPairPhone] = useState("");
+  const [qrValue, setQrValue] = useState<string | null>(null);
+  const [qrImg, setQrImg] = useState<string | null>(null);
+  const [pairCode, setPairCode] = useState<string | null>(null);
+  const [qrError, setQrError] = useState<string | null>(null);
+  const [warnings, setWarnings] = useState<ChannelPairingView["warnings"]>([]);
+  const [connecting, setConnecting] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
+  const [resyncing, setResyncing] = useState(false);
   const [waitingScan, setWaitingScan] = useState(false);
-  const qrPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const [savingLocks, setSavingLocks] = useState(false);
+  const [qrFeedback, setQrFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
+  const pollRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const waitingSinceRef = useRef<number>(0);
+  const qrChannelIdRef = useRef<string | undefined>(qrChannel?.id);
+  qrChannelIdRef.current = qrChannel?.id;
 
-  const stopQrPolling = () => {
-    if (qrPollRef.current) {
-      clearInterval(qrPollRef.current);
-      qrPollRef.current = null;
+  useEffect(() => {
+    if (qrChannel?.antiBan) setAntiBan(qrChannel.antiBan);
+  }, [qrChannel]);
+
+  // O QR chega como TEXTO e é desenhado aqui no navegador.
+  useEffect(() => {
+    if (!qrValue) {
+      setQrImg(null);
+      return;
+    }
+    let cancelled = false;
+    QRCode.toDataURL(qrValue, { margin: 1, width: 256, errorCorrectionLevel: "M" })
+      .then((url) => {
+        if (!cancelled) setQrImg(url);
+      })
+      .catch(() => {
+        if (!cancelled) setQrError("Não foi possível desenhar o QR Code.");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [qrValue]);
+
+  const stopWaiting = useCallback(() => {
+    if (pollRef.current) {
+      clearTimeout(pollRef.current);
+      pollRef.current = null;
     }
     setWaitingScan(false);
-  };
+  }, []);
 
-  // Enquanto o QR está na tela, o Baileys não "avisa" o CRM — então consultamos
-  // o estado da instância em intervalo. Isso detecta o pareamento (state=open) e
-  // ainda renova o QR, que expira a cada ~30-60s no WhatsApp.
-  const startQrPolling = (channelId: string) => {
-    stopQrPolling();
-    setWaitingScan(true);
-    let ticks = 0;
-    qrPollRef.current = setInterval(async () => {
-      ticks += 1;
-      try {
-        const res = await apiClient.getEvolutionQr(channelId);
-        if (res.status === "open") {
-          stopQrPolling();
-          setEvolutionQrImg(null);
-          onNotify("WhatsApp conectado com sucesso!");
-          await onRefreshState();
+  const handleConnected = useCallback(async () => {
+    stopWaiting();
+    setQrValue(null);
+    setPairCode(null);
+    onNotify("WhatsApp conectado com sucesso!");
+    await onRefreshState();
+  }, [onNotify, onRefreshState, stopWaiting]);
+
+  const applyPairingView = useCallback(
+    async (view: ChannelPairingView) => {
+      setWarnings(view.warnings ?? []);
+      if (view.status === "connected") {
+        await handleConnected();
+        return true;
+      }
+      if (view.qr) setQrValue(view.qr);
+      if (view.code) setPairCode(view.code);
+      return false;
+    },
+    [handleConnected],
+  );
+
+  // Fallback do socket: consulta o último QR/código e o estado. Com o socket
+  // conectado o intervalo é longo (só para detectar o pareamento).
+  const schedulePoll = useCallback(
+    (channelId: string) => {
+      if (pollRef.current) clearTimeout(pollRef.current);
+      const delay = isRealtimeConnected() ? 8000 : 3000;
+      pollRef.current = setTimeout(async () => {
+        if (qrChannelIdRef.current !== channelId) return;
+        if (Date.now() - waitingSinceRef.current > PAIRING_TIMEOUT_MS) {
+          stopWaiting();
+          setQrValue(null);
+          setQrError("Tempo esgotado. Clique em Conectar para gerar um novo QR Code.");
           return;
         }
-        if (res.qrImageBase64) setEvolutionQrImg(res.qrImageBase64);
-      } catch {
-        // erros transitórios durante o polling são ignorados
-      }
-      if (ticks >= 40) stopQrPolling(); // ~2 min a cada 3s
-    }, 3000);
+        try {
+          const view = await apiClient.getQrPairing(channelId);
+          if (await applyPairingView(view)) return;
+        } catch {
+          // erros transitórios durante a espera são ignorados
+        }
+        schedulePoll(channelId);
+      }, delay);
+    },
+    [applyPairingView, stopWaiting],
+  );
+
+  useEffect(() => () => stopWaiting(), [stopWaiting]);
+
+  // Tempo real: QR novo (renova a cada ~20-60 s) e mudança de estado.
+  useRealtimeEvent<{ channelId: string; qr: string }>("channel:qr", (ev) => {
+    if (ev.channelId !== qrChannelIdRef.current) return;
+    setQrError(null);
+    setQrValue(ev.qr);
+  });
+  useRealtimeEvent<{ channelId: string; status: string; code?: string }>("channel:state", (ev) => {
+    if (ev.channelId !== qrChannelIdRef.current) return;
+    if (ev.code) setPairCode(ev.code);
+    if (ev.status === "connected") void handleConnected();
+    else if (ev.status === "disconnected") {
+      stopWaiting();
+      setQrValue(null);
+      setPairCode(null);
+      void onRefreshState();
+    }
+  });
+
+  const handleConnectQr = async () => {
+    if (!qrChannel) return;
+    if (pairMode === "code" && pairPhone.replace(/\D/g, "").length < 10) {
+      setQrError("Informe o número com DDI e DDD (ex.: 5511999999999).");
+      return;
+    }
+    setConnecting(true);
+    setQrError(null);
+    setQrValue(null);
+    setPairCode(null);
+    try {
+      const view = await apiClient.connectQrChannel(qrChannel.id, {
+        mode: pairMode,
+        ...(pairMode === "code" ? { phone: pairPhone } : {}),
+      });
+      if (await applyPairingView(view)) return;
+      waitingSinceRef.current = Date.now();
+      setWaitingScan(true);
+      schedulePoll(qrChannel.id);
+      await onRefreshState();
+    } catch (err) {
+      stopWaiting();
+      setQrError(err instanceof Error ? err.message : "Erro ao iniciar o pareamento.");
+    } finally {
+      setConnecting(false);
+    }
   };
 
-  // Garante que o polling pare ao desmontar o componente.
-  useEffect(() => () => stopQrPolling(), []);
-  const [testingEvolution, setTestingEvolution] = useState(false);
-  const [evolutionFeedback, setEvolutionFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
+  const handleDisconnectQr = async () => {
+    if (!qrChannel || !canDisconnectChannel) return;
+    const ok = window.confirm(
+      "Desconectar vai encerrar a sessão do WhatsApp e remover o aparelho de \"Aparelhos conectados\". Será necessário ler um novo QR Code para reconectar. Deseja continuar?",
+    );
+    if (!ok) return;
+    setDisconnecting(true);
+    stopWaiting();
+    try {
+      await apiClient.disconnectChannel(qrChannel.id);
+      setQrValue(null);
+      setPairCode(null);
+      setQrError(null);
+      await onRefreshState();
+      onNotify("WhatsApp desconectado. Leia um novo QR Code para reconectar.");
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "Erro ao desconectar.");
+    } finally {
+      setDisconnecting(false);
+    }
+  };
+
+  // Ressincroniza o secret do webhook da sessão com a AstraCalls. Usar quando as
+  // entregas voltam 401 de assinatura (secret dessincronizado com o banco).
+  const handleResyncWebhook = async () => {
+    if (!qrChannel || !canEditChannels) return;
+    const ok = window.confirm(
+      "Ressincronizar gera um NOVO secret de webhook e regrava o mesmo valor na AstraCalls e no banco. Deseja continuar?",
+    );
+    if (!ok) return;
+    setResyncing(true);
+    try {
+      await apiClient.resyncChannelWebhook(qrChannel.id);
+      onNotify("Secret do webhook ressincronizado com o servidor de WhatsApp.");
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "Erro ao ressincronizar o webhook.");
+    } finally {
+      setResyncing(false);
+    }
+  };
+
+  // Salva as travas anti-bloqueio do canal QR Code.
+  const handleSaveLocks = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!qrChannel || !canEditChannels) return;
+    setSavingLocks(true);
+    setQrFeedback(null);
+    try {
+      await apiClient.updateChannel(qrChannel.id, { antiBan });
+      await onRefreshState();
+      setQrFeedback({ ok: true, msg: "Travas anti-bloqueio salvas." });
+      onNotify("Travas anti-bloqueio da conexão QR Code salvas.");
+    } catch (err) {
+      setQrFeedback({ ok: false, msg: err instanceof Error ? err.message : "Falha ao salvar as travas." });
+    } finally {
+      setSavingLocks(false);
+    }
+  };
 
   // Meta Cloud API form
   const [metaPhoneId, setMetaPhoneId] = useState(metaChannel?.metaPhoneNumberId ?? "");
@@ -167,14 +319,6 @@ export function SettingsView({
   const [tplCreating, setTplCreating] = useState(false);
 
   useEffect(() => {
-    setEvolutionBaseUrl(evolutionChannel?.evolutionBaseUrl ?? "");
-    setEvolutionInstanceName(evolutionChannel?.evolutionInstanceName ?? "");
-    setEvolutionApiKey(evolutionChannel?.evolutionApiKey ?? "");
-    setEvolutionWebhookSecret(evolutionChannel?.evolutionWebhookSecret ?? "");
-    if (evolutionChannel?.antiBan) setAntiBan(evolutionChannel.antiBan);
-  }, [evolutionChannel]);
-
-  useEffect(() => {
     setMetaPhoneId(metaChannel?.metaPhoneNumberId ?? "");
     setMetaWabaId(metaChannel?.metaWabaId ?? "");
     setMetaToken(metaChannel?.metaAccessToken ?? "");
@@ -185,145 +329,6 @@ export function SettingsView({
   const copyText = async (value: string) => {
     await navigator.clipboard.writeText(value);
     onNotify("Copiado para a área de transferência.");
-  };
-
-  const handleSaveAndTestEvolution = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!evolutionChannel) return;
-    // Sem permissão para a config, um submit (ex.: Enter num campo) só salva travas.
-    if (!canEditEvolutionConfig) {
-      if (canEditChannels) await handleSaveLocks();
-      return;
-    }
-    setTestingEvolution(true);
-    setEvolutionFeedback(null);
-    try {
-      await apiClient.updateChannel(evolutionChannel.id, {
-        evolutionBaseUrl,
-        evolutionInstanceName,
-        evolutionApiKey,
-        evolutionWebhookSecret,
-        antiBan,
-      });
-
-      const testRes = await apiClient.testChannelConnection({
-        provider: "evolution",
-        baseUrl: evolutionBaseUrl,
-        instanceName: evolutionInstanceName,
-        apiKey: evolutionApiKey,
-      });
-
-      if (!testRes.ok) {
-        setEvolutionFeedback({
-          ok: false,
-          msg: testRes.error ?? "Falha ao validar na Evolution API (credenciais salvas).",
-        });
-        await onRefreshState();
-        return;
-      }
-
-      await apiClient.updateChannel(evolutionChannel.id, {
-        status: testRes.status === "open" ? "connected" : "scan_qr",
-        phoneNumber: testRes.phoneNumber ?? evolutionChannel.phoneNumber,
-      });
-      await onRefreshState();
-      setEvolutionFeedback({ ok: true, msg: testRes.message ?? "Evolution API conectada." });
-      onNotify("Configurações da Evolution API e travas anti-bloqueio salvas.");
-    } finally {
-      setTestingEvolution(false);
-    }
-  };
-
-  // Salva apenas as travas anti-bloqueio (sem tocar na config da API).
-  // Usado por quem pode operar o canal mas não editar a config (ex.: admin).
-  const handleSaveLocks = async () => {
-    if (!evolutionChannel) return;
-    setTestingEvolution(true);
-    setEvolutionFeedback(null);
-    try {
-      await apiClient.updateChannel(evolutionChannel.id, { antiBan });
-      await onRefreshState();
-      setEvolutionFeedback({ ok: true, msg: "Travas anti-bloqueio salvas." });
-      onNotify("Travas anti-bloqueio da Evolution API salvas.");
-    } catch (err) {
-      setEvolutionFeedback({
-        ok: false,
-        msg: err instanceof Error ? err.message : "Falha ao salvar as travas.",
-      });
-    } finally {
-      setTestingEvolution(false);
-    }
-  };
-
-  const handleGenerateSecret = async () => {
-    if (!evolutionChannel) return;
-    setGeneratingSecret(true);
-    setEvolutionFeedback(null);
-    try {
-      const res = await apiClient.regenerateEvolutionWebhookSecret(evolutionChannel.id, secretTtl);
-      setEvolutionWebhookSecret(res.secret);
-      setLastGeneratedSecret(res.secret);
-      await onRefreshState();
-      setEvolutionFeedback({
-        ok: true,
-        msg: `Novo webhook secret gerado${
-          res.expiresAt ? ` (expira em ${new Date(res.expiresAt).toLocaleString("pt-BR")})` : " (sem expiração)"
-        }. Copie-o e atualize o header x-webhook-secret na Evolution.`,
-      });
-      onNotify("Novo webhook secret gerado.");
-    } catch (err) {
-      setEvolutionFeedback({
-        ok: false,
-        msg: err instanceof Error ? err.message : "Falha ao gerar o webhook secret.",
-      });
-    } finally {
-      setGeneratingSecret(false);
-    }
-  };
-
-  const handleFetchEvolutionQr = async () => {
-    if (!evolutionChannel) return;
-    setLoadingQr(true);
-    setEvolutionQrError(null);
-    try {
-      const res = await apiClient.getEvolutionQr(evolutionChannel.id);
-      setEvolutionQrImg(res.qrImageBase64);
-      if (res.status === "open") {
-        stopQrPolling();
-        onNotify("Instância Evolution API já está conectada (open)!");
-      } else {
-        // Começa a aguardar o scan: detecta o pareamento e renova o QR.
-        startQrPolling(evolutionChannel.id);
-      }
-      await onRefreshState();
-    } catch (err) {
-      stopQrPolling();
-      setEvolutionQrImg(null);
-      setEvolutionQrError(err instanceof Error ? err.message : "Erro ao buscar QR Code na Evolution API.");
-    } finally {
-      setLoadingQr(false);
-    }
-  };
-
-  const handleDisconnectEvolution = async () => {
-    if (!evolutionChannel || !canDisconnectChannel) return;
-    const ok = window.confirm(
-      "Sair desta instância vai encerrar a sessão do WhatsApp e remover o aparelho de \"Aparelhos conectados\". Será necessário ler um novo QR Code para reconectar. Deseja continuar?",
-    );
-    if (!ok) return;
-    setDisconnecting(true);
-    stopQrPolling();
-    try {
-      await apiClient.disconnectChannel(evolutionChannel.id);
-      setEvolutionQrImg(null);
-      setEvolutionQrError(null);
-      await onRefreshState();
-      onNotify("Instância desconectada. Leia um novo QR Code para reconectar.");
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : "Erro ao desconectar a instância.");
-    } finally {
-      setDisconnecting(false);
-    }
   };
 
   const handleConnectMeta = async (e: React.FormEvent) => {
@@ -424,18 +429,6 @@ export function SettingsView({
       setTplCreating(false);
     }
   };
-
-  const evolutionWebhookUrl = `${API_BASE_URL}/webhooks/evolution/${evolutionChannel?.webhookPathToken ?? ""}`;
-
-  const secretExpiresAt = evolutionChannel?.evolutionWebhookSecretExpiresAt ?? null;
-  const secretExpired = !!secretExpiresAt && new Date(secretExpiresAt).getTime() < Date.now();
-  const secretStatusLabel = !evolutionChannel?.evolutionWebhookSecretSet
-    ? "nenhum secret configurado"
-    : !secretExpiresAt
-      ? "sem expiração"
-      : secretExpired
-        ? `expirado em ${new Date(secretExpiresAt).toLocaleDateString("pt-BR")}`
-        : `expira em ${new Date(secretExpiresAt).toLocaleDateString("pt-BR")}`;
   const metaWebhookUrl = `${API_BASE_URL}/webhooks/meta/${metaChannel?.webhookPathToken ?? ""}`;
 
   return (
@@ -447,21 +440,21 @@ export function SettingsView({
               Configurações de Canais WhatsApp ({organization.name})
             </h2>
             <p className="text-xs text-slate-500">
-              Conecte instâncias reais da Evolution API (QR Code) e da API Oficial da Meta com travas anti-bloqueio.
+              Conecte o WhatsApp por QR Code e a API Oficial da Meta, com travas anti-bloqueio.
             </p>
           </div>
 
           <div className="flex flex-wrap gap-1.5 rounded-xl bg-slate-100 p-1 text-xs font-semibold">
             <button
               type="button"
-              onClick={() => setActiveTab("evolution")}
+              onClick={() => setActiveTab("qr")}
               className={cn(
                 "inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 transition",
-                activeTab === "evolution" ? "bg-white text-emerald-700 shadow-sm" : "text-slate-600",
+                activeTab === "qr" ? "bg-white text-emerald-700 shadow-sm" : "text-slate-600",
               )}
             >
               <QrCode className="h-4 w-4" />
-              Evolution API (QR)
+              WhatsApp (QR Code)
             </button>
             <button
               type="button"
@@ -477,19 +470,24 @@ export function SettingsView({
           </div>
         </div>
 
-        {/* ABA 1: EVOLUTION API */}
-        {activeTab === "evolution" && (
+        {/* ABA 1: WHATSAPP (QR CODE) */}
+        {activeTab === "qr" && (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
-                {evolutionChannels.map((ch) => (
+                {qrChannels.map((ch) => (
                   <button
                     key={ch.id}
                     type="button"
-                    onClick={() => setSelectedEvolutionId(ch.id)}
+                    onClick={() => {
+                      stopWaiting();
+                      setQrValue(null);
+                      setPairCode(null);
+                      setSelectedQrId(ch.id);
+                    }}
                     className={cn(
                       "rounded-xl border px-3 py-1.5 text-xs font-semibold",
-                      evolutionChannel?.id === ch.id
+                      qrChannel?.id === ch.id
                         ? "border-emerald-500 bg-emerald-50 text-emerald-800"
                         : "border-slate-200 bg-white text-slate-700",
                     )}
@@ -498,62 +496,72 @@ export function SettingsView({
                   </button>
                 ))}
               </div>
-              {evolutionChannels.length === 0 && canEditEvolutionConfig && (
+              {qrChannels.length === 0 && canCreateQrChannel && (
                 <button
                   type="button"
                   onClick={async () => {
                     try {
                       const created = await apiClient.createChannel({
-                        provider: "evolution",
-                        displayName: "WhatsApp QR (Evolution API)",
+                        provider: "astra",
+                        displayName: "WhatsApp (QR Code)",
                       });
-                      setSelectedEvolutionId(created.id);
+                      setSelectedQrId(created.id);
                       await onRefreshState();
                     } catch (err) {
-                      onNotify(
-                        err instanceof Error ? err.message : "Erro ao criar a instância Evolution.",
-                      );
+                      onNotify(err instanceof Error ? err.message : "Erro ao criar a conexão QR Code.");
                     }
                   }}
-                  className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                 >
-                  + Instância Evolution
+                  <Plus className="h-3.5 w-3.5" /> Conexão QR Code
                 </button>
               )}
             </div>
 
-            {evolutionChannel && (
+            {qrChannels.length === 0 && !canCreateQrChannel && (
+              <div className="rounded-2xl border border-slate-200 bg-white p-5 text-xs text-slate-500 shadow-sm">
+                Nenhuma conexão por QR Code nesta organização.
+              </div>
+            )}
+
+            {qrChannel && (
               <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
                 <form
-                  onSubmit={handleSaveAndTestEvolution}
+                  onSubmit={handleSaveLocks}
                   className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-2"
                 >
                   <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                     <div>
-                      <h3 className="text-sm font-bold text-slate-900">Conexão Evolution API (Baileys v2)</h3>
+                      <h3 className="text-sm font-bold text-slate-900">Conexão WhatsApp (QR Code)</h3>
                       <p className="text-xs text-slate-500">
-                        {evolutionChannel.displayName}{" "}
-                        {evolutionChannel.phoneNumber ? `· ${evolutionChannel.phoneNumber}` : ""}
+                        {qrChannel.displayName} {qrChannel.phoneNumber ? `· ${qrChannel.phoneNumber}` : ""}
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
                       <span
                         className={cn(
                           "rounded-full px-3 py-1 text-xs font-bold",
-                          evolutionChannel.status === "connected"
+                          qrChannel.status === "connected"
                             ? "bg-emerald-100 text-emerald-800"
-                            : "bg-amber-100 text-amber-800",
+                            : qrChannel.status === "scan_qr"
+                              ? "bg-sky-100 text-sky-800"
+                              : "bg-amber-100 text-amber-800",
                         )}
                       >
-                        {evolutionChannel.status === "connected" ? "Conectado" : "Desconectado / QR"}
+                        {qrChannel.status === "connected"
+                          ? "Conectado"
+                          : qrChannel.status === "scan_qr"
+                            ? "Aguardando pareamento"
+                            : "Desconectado"}
                       </span>
-                      {canDeleteChannel && evolutionChannels.length > 0 && (
+                      {canDeleteChannel && (
                         <button
                           type="button"
                           onClick={async () => {
+                            if (!window.confirm("Remover esta conexão QR Code?")) return;
                             try {
-                              await apiClient.deleteChannel(evolutionChannel.id);
-                              setSelectedEvolutionId("");
+                              await apiClient.deleteChannel(qrChannel.id);
+                              setSelectedQrId("");
                               await onRefreshState();
                               onNotify("Canal removido.");
                             } catch (err) {
@@ -569,154 +577,39 @@ export function SettingsView({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div>
-                      <label className="text-xs font-semibold text-slate-700">URL da Evolution API *</label>
-                      <input
-                        type="url"
-                        required
-                        disabled={!canEditEvolutionConfig}
-                        value={evolutionBaseUrl}
-                        onChange={(e) => setEvolutionBaseUrl(e.target.value)}
-                        placeholder="https://evolution.seudominio.com"
-                        className={cn(
-                          "mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-mono",
-                          !canEditEvolutionConfig && "cursor-not-allowed bg-slate-50 text-slate-500",
-                        )}
-                      />
-                    </div>
-                    <div>
-                      <label className="text-xs font-semibold text-slate-700">Nome da Instância *</label>
-                      <input
-                        type="text"
-                        required
-                        disabled={!canEditEvolutionConfig}
-                        value={evolutionInstanceName}
-                        onChange={(e) => setEvolutionInstanceName(e.target.value)}
-                        placeholder="crm-orbit"
-                        className={cn(
-                          "mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-mono",
-                          !canEditEvolutionConfig && "cursor-not-allowed bg-slate-50 text-slate-500",
-                        )}
-                      />
-                    </div>
-                  </div>
+                  <p className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs leading-relaxed text-slate-600">
+                    O pareamento é feito aqui mesmo: clique em <strong>Conectar</strong> e leia o QR Code no
+                    celular (WhatsApp → Aparelhos conectados → Conectar aparelho), ou use o código de pareamento
+                    pelo número. Mensagens, ligações de voz e o recebimento automático (webhook) são configurados
+                    pelo CRM ao conectar.
+                  </p>
 
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div>
-                      <label className="text-xs font-semibold text-slate-700">Evolution API Key (apikey)</label>
-                      <input
-                        type="password"
-                        disabled={!canEditEvolutionConfig}
-                        placeholder={canEditEvolutionConfig ? undefined : "•••••• (oculto)"}
-                        value={canEditEvolutionConfig ? evolutionApiKey : ""}
-                        onChange={(e) => setEvolutionApiKey(e.target.value)}
-                        className={cn(
-                          "mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm",
-                          !canEditEvolutionConfig && "cursor-not-allowed bg-slate-50 text-slate-500",
-                        )}
-                      />
-                    </div>
-                    <div>
-                      <label className="text-xs font-semibold text-slate-700">Webhook Secret (x-webhook-secret)</label>
-                      <input
-                        type="password"
-                        disabled={!canEditEvolutionConfig}
-                        placeholder={canEditEvolutionConfig ? undefined : "•••••• (oculto)"}
-                        value={canEditEvolutionConfig ? evolutionWebhookSecret : ""}
-                        onChange={(e) => setEvolutionWebhookSecret(e.target.value)}
-                        className={cn(
-                          "mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm",
-                          !canEditEvolutionConfig && "cursor-not-allowed bg-slate-50 text-slate-500",
-                        )}
-                      />
-                    </div>
-                  </div>
-
-                  <div className="rounded-xl border border-slate-200 bg-white p-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="text-xs">
-                        <span className="font-semibold text-slate-700">Validade do webhook secret:</span>{" "}
-                        <span className={cn("font-medium", secretExpired ? "text-red-600" : "text-slate-600")}>
-                          {secretStatusLabel}
-                        </span>
-                      </div>
-                      {canEditEvolutionConfig && (
-                        <div className="flex items-center gap-2">
-                          <select
-                            value={secretTtl}
-                            onChange={(e) => setSecretTtl(e.target.value as EvolutionSecretTtl)}
-                            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700"
-                          >
-                            <option value="1w">1 semana</option>
-                            <option value="1m">1 mês</option>
-                            <option value="1y">1 ano</option>
-                            <option value="never">Sem expiração</option>
-                          </select>
-                          <button
-                            type="button"
-                            onClick={handleGenerateSecret}
-                            disabled={generatingSecret}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
-                          >
-                            <RefreshCw className={cn("h-3.5 w-3.5", generatingSecret && "animate-spin")} />
-                            {evolutionChannel.evolutionWebhookSecretSet ? "Regenerar secret" : "Gerar secret"}
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                    {canEditEvolutionConfig && lastGeneratedSecret && (
-                      <div className="mt-2 rounded-lg border border-emerald-200 bg-emerald-50/60 p-2.5">
-                        <div className="text-[11px] font-bold uppercase tracking-wide text-emerald-700">
-                          Novo secret (copie agora — não será exibido de novo)
-                        </div>
-                        <div className="mt-1 flex items-center gap-2">
-                          <code className="flex-1 truncate rounded-md border border-emerald-200 bg-white px-2 py-1.5 font-mono text-xs text-slate-800">
-                            {lastGeneratedSecret}
-                          </code>
-                          <button
-                            type="button"
-                            onClick={() => copyText(lastGeneratedSecret)}
-                            className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-white px-2 py-1.5 text-xs font-semibold hover:bg-emerald-50"
-                          >
-                            <Copy className="h-3.5 w-3.5" /> Copiar
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                    {canEditEvolutionConfig && (
-                      <p className="mt-2 text-[11px] text-slate-400">
-                        Ao gerar/regenerar, o secret é salvo na hora. Copie-o e atualize o header{" "}
-                        <code className="font-mono">x-webhook-secret</code> na Evolution — o valor anterior
-                        deixa de valer.
-                      </p>
-                    )}
-                  </div>
-
-                  {canEditEvolutionConfig && (
-                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-                      <div className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
-                        Webhook Evolution API (Configure em Events → messages.upsert)
-                      </div>
-                      <div className="mt-1 flex items-center gap-2">
-                        <code className="flex-1 truncate rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800">
-                          {evolutionWebhookUrl}
-                        </code>
-                        <button
-                          type="button"
-                          onClick={() => copyText(evolutionWebhookUrl)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold hover:bg-slate-100"
+                  {warnings.length > 0 && (
+                    <div className="space-y-1.5">
+                      {warnings.map((w) => (
+                        <div
+                          key={w.code}
+                          className={cn(
+                            "flex items-start gap-2 rounded-xl border px-3 py-2 text-xs",
+                            w.level === "error"
+                              ? "border-red-200 bg-red-50 text-red-800"
+                              : "border-amber-200 bg-amber-50 text-amber-900",
+                          )}
                         >
-                          <Copy className="h-3.5 w-3.5" /> Copiar
-                        </button>
-                      </div>
+                          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                          <span>
+                            <strong>{w.title || w.code}</strong>
+                            {w.detail ? ` — ${w.detail}` : ""}
+                          </span>
+                        </div>
+                      ))}
                     </div>
                   )}
 
                   <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h4 className="text-xs font-bold text-emerald-900">
-                        Travas de Segurança Anti-Bloqueio (Evolution API)
+                        Travas de Segurança Anti-Bloqueio (QR Code)
                       </h4>
                       <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800 ring-1 ring-emerald-200">
                         Enviadas hoje: {antiBan.sentToday} / {antiBan.dailyCap}
@@ -798,7 +691,7 @@ export function SettingsView({
                       </label>
                     </div>
 
-                    {/* Envio humanizado (Evolution): visto -> digitando -> enviar */}
+                    {/* Envio humanizado: visto -> digitando -> enviar */}
                     <div className="mt-3 rounded-lg border border-slate-200 bg-white p-3 text-xs text-slate-700">
                       <div className="flex flex-wrap gap-4">
                         <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium">
@@ -849,70 +742,70 @@ export function SettingsView({
                     </div>
                   </div>
 
-                  {evolutionFeedback && (
+                  {qrFeedback && (
                     <div
                       className={cn(
                         "rounded-xl border px-3.5 py-2.5 text-xs font-medium",
-                        evolutionFeedback.ok
+                        qrFeedback.ok
                           ? "border-emerald-200 bg-emerald-50 text-emerald-900"
                           : "border-amber-200 bg-amber-50 text-amber-900",
                       )}
                     >
-                      {evolutionFeedback.msg}
+                      {qrFeedback.msg}
                     </div>
                   )}
 
-                  {canEditEvolutionConfig ? (
+                  {canEditChannels && (
                     <button
                       type="submit"
-                      disabled={testingEvolution}
-                      className="inline-flex items-center gap-2 rounded-xl bg-[#16A34A] px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-                    >
-                      <Wifi className="h-4 w-4" />
-                      {testingEvolution ? "Salvando e testando Evolution API..." : "Salvar e Testar Evolution API"}
-                    </button>
-                  ) : canEditChannels ? (
-                    <button
-                      type="button"
-                      onClick={handleSaveLocks}
-                      disabled={testingEvolution}
+                      disabled={savingLocks}
                       className="inline-flex items-center gap-2 rounded-xl bg-[#16A34A] px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                     >
                       <ShieldCheck className="h-4 w-4" />
-                      {testingEvolution ? "Salvando travas..." : "Salvar Travas Anti-Bloqueio"}
+                      {savingLocks ? "Salvando travas..." : "Salvar Travas Anti-Bloqueio"}
                     </button>
-                  ) : null}
+                  )}
                 </form>
 
-                {/* QR Code / Estado da conexão Evolution API */}
-                {evolutionChannel.status === "connected" ? (
+                {/* Pareamento / estado da conexão QR Code */}
+                {qrChannel.status === "connected" ? (
                   <div className="flex flex-col items-center justify-between rounded-2xl border border-emerald-200 bg-white p-5 text-center shadow-sm">
                     <div>
-                      <h4 className="text-sm font-bold text-slate-900">Instância conectada</h4>
+                      <h4 className="text-sm font-bold text-slate-900">WhatsApp conectado</h4>
                       <p className="mt-1 text-xs text-slate-500">
-                        Esta instância já está pareada ao WhatsApp. Não é necessário ler o QR Code.
+                        O número está pareado. Não é necessário ler o QR Code.
                       </p>
                     </div>
 
                     <div className="my-4 flex h-48 w-48 flex-col items-center justify-center gap-3 rounded-2xl border-2 border-emerald-200 bg-emerald-50 p-3">
                       <CheckCircle2 className="h-16 w-16 text-emerald-600" />
                       <p className="text-sm font-bold text-emerald-800">Conectado</p>
-                      {evolutionChannel.phoneNumber && (
-                        <p className="text-xs font-medium text-emerald-700">
-                          {evolutionChannel.phoneNumber}
-                        </p>
+                      {qrChannel.phoneNumber && (
+                        <p className="text-xs font-medium text-emerald-700">{qrChannel.phoneNumber}</p>
                       )}
                     </div>
+
+                    {canEditChannels && (
+                      <button
+                        type="button"
+                        onClick={handleResyncWebhook}
+                        disabled={resyncing}
+                        className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white py-2 text-xs font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                      >
+                        <RefreshCw className={cn("h-3.5 w-3.5", resyncing && "animate-spin")} />
+                        {resyncing ? "Ressincronizando..." : "Ressincronizar secret do webhook"}
+                      </button>
+                    )}
 
                     {canDisconnectChannel ? (
                       <button
                         type="button"
-                        onClick={handleDisconnectEvolution}
+                        onClick={handleDisconnectQr}
                         disabled={disconnecting}
                         className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-red-200 bg-red-50 py-2 text-xs font-bold text-red-700 hover:bg-red-100 disabled:opacity-50"
                       >
                         <LogOut className={cn("h-3.5 w-3.5", disconnecting && "animate-pulse")} />
-                        {disconnecting ? "Desconectando..." : "Sair da instância"}
+                        {disconnecting ? "Desconectando..." : "Desconectar"}
                       </button>
                     ) : (
                       <p className="text-[11px] font-medium text-slate-400">
@@ -922,51 +815,94 @@ export function SettingsView({
                   </div>
                 ) : (
                   <div className="flex flex-col items-center justify-between rounded-2xl border border-slate-200 bg-white p-5 text-center shadow-sm">
-                    <div>
-                      <h4 className="text-sm font-bold text-slate-900">QR Code ao Vivo (Evolution API)</h4>
-                      <p className="mt-1 text-xs text-slate-500">
-                        Busca o QR Code de pareamento direto do endpoint /instance/connect da sua Evolution API.
-                      </p>
+                    <div className="w-full">
+                      <h4 className="text-sm font-bold text-slate-900">Conectar WhatsApp</h4>
+                      <div className="mt-2 grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1 text-[11px] font-semibold">
+                        <button
+                          type="button"
+                          onClick={() => setPairMode("qr")}
+                          className={cn(
+                            "inline-flex items-center justify-center gap-1 rounded-lg py-1.5",
+                            pairMode === "qr" ? "bg-white text-emerald-700 shadow-sm" : "text-slate-600",
+                          )}
+                        >
+                          <QrCode className="h-3.5 w-3.5" /> QR Code
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPairMode("code")}
+                          className={cn(
+                            "inline-flex items-center justify-center gap-1 rounded-lg py-1.5",
+                            pairMode === "code" ? "bg-white text-emerald-700 shadow-sm" : "text-slate-600",
+                          )}
+                        >
+                          <KeyRound className="h-3.5 w-3.5" /> Código
+                        </button>
+                      </div>
+                      {pairMode === "code" && (
+                        <input
+                          type="tel"
+                          value={pairPhone}
+                          onChange={(e) => setPairPhone(e.target.value)}
+                          placeholder="Número com DDI e DDD (5511999999999)"
+                          className="mt-2 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                        />
+                      )}
                     </div>
 
-                    <div className="my-4 flex h-48 w-48 items-center justify-center rounded-2xl border-2 border-dashed border-slate-200 bg-slate-50 p-3">
-                      {loadingQr ? (
+                    <div className="my-4 flex h-52 w-52 items-center justify-center rounded-2xl border-2 border-dashed border-slate-200 bg-slate-50 p-2">
+                      {connecting ? (
                         <div className="flex h-full w-full flex-col items-center justify-center gap-2">
                           <div className="h-28 w-28 animate-pulse rounded-xl bg-slate-200" />
                           <div className="h-2.5 w-24 animate-pulse rounded bg-slate-200" />
                         </div>
-                      ) : evolutionQrImg ? (
-                        <img src={evolutionQrImg} alt="QR Code Evolution API" className="h-44 w-44 rounded-lg object-contain" />
-                      ) : evolutionQrError ? (
-                        <p className="text-[11px] font-medium text-red-600">{evolutionQrError}</p>
+                      ) : pairCode ? (
+                        <div className="flex flex-col items-center gap-2">
+                          <p className="text-[11px] font-semibold text-slate-500">Código de pareamento</p>
+                          <p className="font-mono text-2xl font-extrabold tracking-[0.2em] text-slate-900">
+                            {pairCode.length === 8 ? `${pairCode.slice(0, 4)}-${pairCode.slice(4)}` : pairCode}
+                          </p>
+                          <p className="px-2 text-[10px] text-slate-500">
+                            No celular: Aparelhos conectados → Conectar aparelho → Conectar com número de telefone.
+                          </p>
+                        </div>
+                      ) : qrImg ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img src={qrImg} alt="QR Code para conectar o WhatsApp" className="h-48 w-48 rounded-lg object-contain" />
+                      ) : qrError ? (
+                        <p className="text-[11px] font-medium text-red-600">{qrError}</p>
+                      ) : waitingScan ? (
+                        <p className="flex items-center gap-1.5 text-xs text-slate-500">
+                          <RefreshCw className="h-3.5 w-3.5 animate-spin" /> Gerando QR Code...
+                        </p>
                       ) : (
-                        <p className="text-xs text-slate-400">
-                          Salve URL + Instância e clique abaixo para buscar o QR Code na Evolution API.
+                        <p className="px-2 text-xs text-slate-400">
+                          Clique em Conectar para gerar o {pairMode === "qr" ? "QR Code" : "código de pareamento"}.
                         </p>
                       )}
                     </div>
 
-                    {waitingScan && !loadingQr && (
+                    {waitingScan && !connecting && (qrImg || pairCode) && (
                       <p className="mb-2 flex items-center justify-center gap-1.5 text-[11px] font-semibold text-emerald-700">
                         <RefreshCw className="h-3 w-3 animate-spin" />
-                        Aguardando leitura do QR Code...
+                        Aguardando a leitura no celular...
                       </p>
                     )}
 
-                    {canEditChannels && (
+                    {canEditChannels ? (
                       <button
                         type="button"
-                        onClick={handleFetchEvolutionQr}
-                        disabled={loadingQr}
+                        onClick={handleConnectQr}
+                        disabled={connecting}
                         className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
                       >
-                        <RefreshCw className={cn("h-3.5 w-3.5", (loadingQr || waitingScan) && "animate-spin")} />
-                        {loadingQr
-                          ? "Consultando Evolution API..."
-                          : waitingScan
-                            ? "Gerar novo QR Code"
-                            : "Buscar QR Code da Evolution API"}
+                        <Wifi className={cn("h-3.5 w-3.5", connecting && "animate-pulse")} />
+                        {connecting ? "Conectando..." : waitingScan ? "Gerar novamente" : "Conectar"}
                       </button>
+                    ) : (
+                      <p className="text-[11px] font-medium text-slate-400">
+                        Sem permissão para conectar canais.
+                      </p>
                     )}
                   </div>
                 )}
